@@ -10,7 +10,8 @@
 
 ## Design & Rendering Invariants
 - **Pure-black terminal aesthetic:** Preserve `Color::Reset` background, orchid-purple bold headings (`Rgb(198, 120, 221)`), sky-blue inline code (`Rgb(115, 175, 255)`), crisp white bold, and amber footer accents.
-- **Custom pre-wrapping (no column-0 `Paragraph::wrap`):** All paragraphs, nested bullets, blockquotes, and table cells are pre-wrapped via `wrap_spans()` with exact hanging indents.
+- **Custom pre-wrapping (no column-0 `Paragraph::wrap`):** All paragraphs, nested bullets, numbered lists, blockquotes/callouts, fenced code blocks, and table cells are pre-wrapped via `wrap_spans()` / `wrap_code_line()` with exact hanging indents.
+- **Recursive vault tree:** Sidebar walks `notes_dir` recursively with collapsible folders (`TreeRow::Folder` / `TreeRow::Note`).
 - **Exact table alignment:** `wrap_spans()` must never leave trailing spaces that overflow column widths—keep `table_column_dividers_align_exactly` passing.
 - **Zero warnings:** Always run `cargo fmt`, `cargo test`, and `cargo build --release` with **0 warnings** before committing. *(Note: On Windows, close any running `TermNotes.exe` before `cargo build --release`.)*
 

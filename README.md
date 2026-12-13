@@ -6,8 +6,8 @@ Designed for clean reading on pure-black terminals with orchid-purple headings, 
 
 ## Features
 
-- **Local Markdown Vault:** Drop any `.md` files into `notes/` (or pass a custom folder path as a CLI argument).
-- **Rich Terminal Typography:** Headings, nested bullets with exact hanging indents, inline `` `code` ``, `**bold**`, `*italic*`, blockquotes, horizontal rules, and aligned multi-line tables.
+- **Recursive Folder Tree Vault:** Drop nested folders of `.md` files into your vault and expand/collapse folders (`Enter`, `←`/`→`) in the sidebar.
+- **Rich Terminal Typography:** H1–H5 headings, nested bullets & numbered lists with exact hanging indents, fenced code blocks (`` ``` ``), GitHub callout boxes (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`), inline `` `code` ``, `[links](url)`, `**bold**`, `*italic*`, blockquotes, horizontal rules, and aligned multi-line tables.
 - **Two-Pane Vault Layout:** Toggleable sidebar (`b`) for distraction-free full-screen reading.
 - **Instant Live Reload:** Edit notes in your favorite editor (`e`) and press `r` to reload.
 

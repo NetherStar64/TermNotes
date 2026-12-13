@@ -18,7 +18,13 @@ cargo build --release
 .\target\release\TermNotes.exe
 ```
 
-Or open any custom folder of Markdown notes:
+Or configure a default vault folder in `config.toml` next to TermNotes:
+
+```toml
+notes_dir = "C:\\path\\to\\your\\notes"
+```
+
+Or open any custom folder of Markdown notes via CLI:
 
 ```powershell
 .\target\release\TermNotes.exe "C:\path\to\your\notes"

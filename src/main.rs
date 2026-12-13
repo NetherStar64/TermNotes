@@ -133,9 +133,56 @@ fn extract_title(path: &Path, content: &str) -> String {
         .to_string()
 }
 
+fn parse_notes_dir_from_config(text: &str) -> Option<PathBuf> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            if k.trim() == "notes_dir" {
+                let raw = v.trim();
+                let unquoted = if raw.starts_with('"') && raw.ends_with('"') && raw.len() >= 2 {
+                    raw[1..raw.len() - 1].replace("\\\\", "\\")
+                } else if raw.starts_with('\'') && raw.ends_with('\'') && raw.len() >= 2 {
+                    raw[1..raw.len() - 1].to_string()
+                } else {
+                    raw.to_string()
+                };
+                if !unquoted.is_empty() {
+                    return Some(PathBuf::from(unquoted));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_config_notes_dir() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        for anc in exe.ancestors().skip(1).take(4) {
+            candidates.push(anc.join("config.toml"));
+        }
+    }
+    candidates.push(PathBuf::from("config.toml"));
+
+    for cfg_path in candidates {
+        if let Ok(text) = fs::read_to_string(&cfg_path) {
+            if let Some(dir) = parse_notes_dir_from_config(&text) {
+                return Some(dir);
+            }
+        }
+    }
+    None
+}
+
 fn resolve_notes_dir() -> PathBuf {
     if let Some(arg) = std::env::args().nth(1) {
         return PathBuf::from(arg);
+    }
+    if let Some(configured) = find_config_notes_dir() {
+        return configured;
     }
     let direct = PathBuf::from("notes");
     if direct.exists() {
@@ -730,5 +777,16 @@ mod tests {
                 "All │ dividers must align identically"
             );
         }
+    }
+
+    #[test]
+    fn parses_notes_dir_from_config_toml() {
+        let cfg = "# TermNotes configuration\nnotes_dir = \"C:\\\\Users\\\\joach\\\\Documents\\\\Programming\\\\!Notes\"\n";
+        assert_eq!(
+            parse_notes_dir_from_config(cfg),
+            Some(PathBuf::from(
+                r"C:\Users\joach\Documents\Programming\!Notes"
+            ))
+        );
     }
 }

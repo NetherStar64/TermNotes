@@ -6,7 +6,7 @@
 **TermNotes** is a lightweight, standalone Obsidian-style terminal Markdown vault reader written in Rust (`ratatui` + `crossterm`).
 
 - **Binary:** `TermNotes.exe` (`src/main.rs`)
-- **Vault:** `notes/*.md` (auto-resolved relative to CWD or exe ancestors, or passed via CLI arg)
+- **Vault resolution:** CLI arg → `config.toml` (`notes_dir = "..."`, gitignored local config next to TermNotes/exe) → fallback `notes/*.md`
 
 ## Design & Rendering Invariants
 - **Pure-black terminal aesthetic:** Preserve `Color::Reset` background, orchid-purple bold headings (`Rgb(198, 120, 221)`), sky-blue inline code (`Rgb(115, 175, 255)`), crisp white bold, and amber footer accents.

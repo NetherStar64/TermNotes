@@ -861,37 +861,42 @@ impl eframe::App for TermNotesGuiApp {
                         if left_pad > 0.0 {
                             ui.add_space(left_pad);
                         }
-                        ui.allocate_ui(Vec2::new(full_cols_w, full_rows_h), |ui| {
-                            let out = egui::ScrollArea::vertical()
-                                .id_salt(&note.path)
-                                .max_height(full_rows_h)
-                                .enable_scrolling(false)
-                                .scroll_bar_visibility(
-                                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
-                                )
-                                .vertical_scroll_offset(self.scroll_lines as f32 * row_h)
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing.y = 0.0;
-                                    ui.spacing_mut().interact_size.y = 0.0;
-                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                                    ui.set_max_width(full_cols_w);
-                                    let grid_origin_y = ui.cursor().top();
-                                    render_markdown_gui(
-                                        ui,
-                                        &note.content,
-                                        font_size,
-                                        row_h,
-                                        grid_origin_y,
-                                        &mut self.callout_open,
-                                        &mut clicked_wiki,
-                                    );
-                                    ui.add_space(row_h * 2.0);
-                                });
-                            let overflow_px = (out.content_size.y - full_rows_h).max(0.0);
-                            self.max_scroll_lines = (overflow_px / row_h).ceil() as i32;
-                            self.scroll_lines = self.scroll_lines.clamp(0, self.max_scroll_lines);
-                        });
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(full_cols_w, full_rows_h),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                let out = egui::ScrollArea::vertical()
+                                    .id_salt(&note.path)
+                                    .max_height(full_rows_h)
+                                    .enable_scrolling(false)
+                                    .scroll_bar_visibility(
+                                        egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                    )
+                                    .vertical_scroll_offset(self.scroll_lines as f32 * row_h)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing.y = 0.0;
+                                        ui.spacing_mut().interact_size.y = 0.0;
+                                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                                        ui.set_max_width(full_cols_w);
+                                        let grid_origin_y = ui.cursor().top();
+                                        render_markdown_gui(
+                                            ui,
+                                            &note.content,
+                                            font_size,
+                                            row_h,
+                                            grid_origin_y,
+                                            &mut self.callout_open,
+                                            &mut clicked_wiki,
+                                        );
+                                        ui.add_space(row_h * 2.0);
+                                    });
+                                let overflow_px = (out.content_size.y - full_rows_h).max(0.0);
+                                self.max_scroll_lines = (overflow_px / row_h).ceil() as i32;
+                                self.scroll_lines =
+                                    self.scroll_lines.clamp(0, self.max_scroll_lines);
+                            },
+                        );
                     });
                     if let Some(w) = clicked_wiki {
                         self.pending_wikilink = Some(w);

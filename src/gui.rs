@@ -150,6 +150,8 @@ struct TermNotesGuiApp {
     /// Exact integer terminal line scroll offset (zero smooth pixel inertia!).
     scroll_lines: i32,
     max_scroll_lines: i32,
+    /// Accumulates raw wheel/trackpad delta until a full discrete detent fires (±3 lines).
+    wheel_accum: f32,
     show_sidebar: bool,
     status_msg: Option<String>,
     pending_wikilink: Option<String>,
@@ -173,6 +175,7 @@ impl TermNotesGuiApp {
             active_note_idx: None,
             scroll_lines: 0,
             max_scroll_lines: 0,
+            wheel_accum: 0.0,
             show_sidebar: true,
             status_msg: None,
             pending_wikilink: None,
@@ -387,29 +390,78 @@ impl eframe::App for TermNotesGuiApp {
             if i.key_pressed(egui::Key::Home) || i.key_pressed(egui::Key::G) {
                 self.scroll_lines = 0;
             }
-            // Discrete 3-line mouse-wheel snapping (no floaty smooth pixel inertia!)
+            // Discrete terminal-detent scrolling: accumulate raw scroll delta and snap ONLY
+            // in crisp 3-line jumps per full detent (zero smooth GUI gliding!)
             let wheel_y = i.raw_scroll_delta.y;
-            if wheel_y.abs() > 0.5 {
-                let delta_lines = if wheel_y > 0.0 { -3 } else { 3 };
-                self.scroll_lines =
-                    (self.scroll_lines + delta_lines).clamp(0, self.max_scroll_lines);
+            if wheel_y.abs() > 0.0 {
+                self.wheel_accum += wheel_y;
+                const DETENT: f32 = 42.0;
+                while self.wheel_accum >= DETENT {
+                    self.scroll_lines = (self.scroll_lines - 3).clamp(0, self.max_scroll_lines);
+                    self.wheel_accum -= DETENT;
+                }
+                while self.wheel_accum <= -DETENT {
+                    self.scroll_lines = (self.scroll_lines + 3).clamp(0, self.max_scroll_lines);
+                    self.wheel_accum += DETENT;
+                }
             }
         });
 
-        // Exact terminal row height (matches Windows Terminal 12pt × 1.2 line height)
+        // Exact Windows Terminal cell dimensions (12pt Cascadia Mono: cell_w × row_h)
         let row_h = ctx.fonts(|f| f.row_height(&font_mono(TERM_SIZE)));
+        let cell_w = ctx.fonts(|f| f.glyph_width(&font_mono(TERM_SIZE), 'M'));
 
-        // Bottom 1-line TUI Footer
+        // Snap outer viewport to exact integer multiples of (cell_w, row_h), padding any remainder with pure #000000 black!
+        let screen_rect = ctx.screen_rect();
+        let total_cols = (screen_rect.width() / cell_w).floor().max(40.0);
+        let total_rows = (screen_rect.height() / row_h).floor().max(12.0);
+        let pad_x = ((screen_rect.width() - total_cols * cell_w) * 0.5)
+            .floor()
+            .max(0.0);
+        let pad_y = ((screen_rect.height() - total_rows * row_h) * 0.5)
+            .floor()
+            .max(0.0);
+
+        if pad_y > 0.0 {
+            egui::TopBottomPanel::top("pad_top")
+                .exact_height(pad_y)
+                .frame(egui::Frame::new().fill(BG_PURE))
+                .show(ctx, |_| {});
+            egui::TopBottomPanel::bottom("pad_bottom")
+                .exact_height(pad_y)
+                .frame(egui::Frame::new().fill(BG_PURE))
+                .show(ctx, |_| {});
+        }
+        if pad_x > 0.0 {
+            egui::SidePanel::left("pad_left")
+                .exact_width(pad_x)
+                .resizable(false)
+                .frame(egui::Frame::new().fill(BG_PURE))
+                .show(ctx, |_| {});
+            egui::SidePanel::right("pad_right")
+                .exact_width(pad_x)
+                .resizable(false)
+                .frame(egui::Frame::new().fill(BG_PURE))
+                .show(ctx, |_| {});
+        }
+
+        // Bottom 2-row TUI Footer (exact 2 * row_h: 1 rule row + 1 status row!)
         egui::TopBottomPanel::bottom("tui_footer")
-            .exact_height(row_h + 10.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(BG_PURE)
-                    .inner_margin(Margin::symmetric(12, 4))
-                    .stroke(Stroke::new(1.0_f32, C_BORDER)),
-            )
+            .exact_height(row_h * 2.0)
+            .frame(egui::Frame::new().fill(BG_PURE).inner_margin(Margin::ZERO))
             .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let (rule_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(rule_rect.left(), rule_rect.center().y),
+                        Pos2::new(rule_rect.right(), rule_rect.center().y),
+                    ],
+                    Stroke::new(1.0_f32, C_BORDER),
+                );
                 ui.horizontal(|ui| {
+                    ui.add_space(cell_w * 2.0);
                     ui.label(
                         RichText::new(
                             "↑/↓ scroll · [ / ] note · b sidebar · e edit · r reload · q quit",
@@ -418,6 +470,7 @@ impl eframe::App for TermNotesGuiApp {
                         .color(C_DIM),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(cell_w * 2.0);
                         let badge = self.status_msg.as_deref().unwrap_or("TermNotes · vault");
                         ui.label(
                             RichText::new(badge)
@@ -428,18 +481,23 @@ impl eframe::App for TermNotesGuiApp {
                 });
             });
 
-        // Left Vault Sidebar (identical TUI structure, 12pt Cascadia Mono, zero pixel drift!)
+        // Left Vault Sidebar: exact 32 character columns wide!
         if self.show_sidebar {
             let mut toggle_folder: Option<PathBuf> = None;
             let mut select_note: Option<usize> = None;
 
             egui::SidePanel::left("vault_sidebar")
-                .exact_width(300.0)
+                .exact_width(cell_w * 32.0)
                 .resizable(false)
                 .frame(
                     egui::Frame::new()
                         .fill(BG_PURE)
-                        .inner_margin(Margin::symmetric(10, 8))
+                        .inner_margin(Margin {
+                            left: cell_w as i8,
+                            right: cell_w as i8,
+                            top: 0,
+                            bottom: 0,
+                        })
                         .stroke(Stroke::new(1.0_f32, C_BORDER)),
                 )
                 .show(ctx, |ui| {
@@ -451,6 +509,7 @@ impl eframe::App for TermNotesGuiApp {
                     );
 
                     egui::ScrollArea::vertical()
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
@@ -462,9 +521,10 @@ impl eframe::App for TermNotesGuiApp {
                                         depth,
                                         expanded,
                                     } => {
-                                        let indent = *depth as f32 * 16.0;
+                                        let indent = *depth as f32 * (cell_w * 2.0);
                                         let icon = if *expanded { "▾ " } else { "▸ " };
                                         ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 0.0;
                                             ui.add_space(indent);
                                             let resp = ui.add(
                                                 egui::Label::new(
@@ -480,15 +540,16 @@ impl eframe::App for TermNotesGuiApp {
                                         });
                                     }
                                     TreeRow::Note { note_idx, depth } => {
-                                        let indent = *depth as f32 * 16.0;
+                                        let indent = *depth as f32 * (cell_w * 2.0);
                                         let is_active = self.active_note_idx == Some(*note_idx);
                                         let marker = if is_active { "▸ " } else { "  " };
                                         let title = &self.notes[*note_idx].title;
                                         ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 0.0;
                                             ui.add_space(indent);
                                             let label = truncate_ellipsis(
                                                 title,
-                                                26usize.saturating_sub(*depth * 2),
+                                                27usize.saturating_sub(*depth * 2),
                                             );
                                             let resp = ui.add(
                                                 egui::Label::new(
@@ -530,28 +591,32 @@ impl eframe::App for TermNotesGuiApp {
             }
         }
 
-        // Main Reader Pane (strict integer row_h grid — zero half-sliced lines!)
+        // Main Reader Pane: exact integer (cols * cell_w, rows * row_h), zero GUI scrollbar!
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(BG_PURE)
-                    .inner_margin(Margin::symmetric(20, 8)),
-            )
+            .frame(egui::Frame::new().fill(BG_PURE).inner_margin(Margin {
+                left: (cell_w * 2.0) as i8,
+                right: (cell_w * 2.0) as i8,
+                top: 0,
+                bottom: 0,
+            }))
             .show(ctx, |ui| {
                 if let Some(note) = self.current_note().cloned() {
                     let mut clicked_wiki: Option<String> = None;
-                    // Clip viewport to an exact integer number of terminal rows so bottom line is never half-sliced!
                     let avail = ui.available_size();
+                    let full_cols_w = (avail.x / cell_w).floor().max(20.0) * cell_w;
                     let full_rows_h = (avail.y / row_h).floor().max(1.0) * row_h;
-                    ui.allocate_ui(Vec2::new(avail.x, full_rows_h), |ui| {
+                    ui.allocate_ui(Vec2::new(full_cols_w, full_rows_h), |ui| {
                         let out = egui::ScrollArea::vertical()
                             .id_salt(&note.path)
                             .enable_scrolling(false)
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                            )
                             .vertical_scroll_offset(self.scroll_lines as f32 * row_h)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
-                                ui.set_max_width((ui.available_width() - 12.0).max(320.0));
+                                ui.set_max_width(full_cols_w);
                                 render_markdown_gui(ui, &note.content, row_h, &mut clicked_wiki);
                                 ui.add_space(row_h * 2.0);
                             });

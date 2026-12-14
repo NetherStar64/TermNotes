@@ -154,6 +154,8 @@ struct TermNotesGuiApp {
     wheel_accum: f32,
     show_sidebar: bool,
     status_msg: Option<String>,
+    /// Tracks toggled state for Obsidian foldable callouts (`> [!success]-` / `> [!info]+`).
+    callout_open: std::collections::HashMap<usize, bool>,
     pending_wikilink: Option<String>,
     capture_path: Option<PathBuf>,
     capture_frames: u8,
@@ -178,6 +180,7 @@ impl TermNotesGuiApp {
             wheel_accum: 0.0,
             show_sidebar: true,
             status_msg: None,
+            callout_open: std::collections::HashMap::new(),
             pending_wikilink: None,
             capture_path,
             capture_frames: 0,
@@ -281,6 +284,7 @@ impl TermNotesGuiApp {
                     .unwrap_or(0),
             );
             self.scroll_lines = 0;
+            self.callout_open.clear();
         }
     }
 
@@ -291,6 +295,7 @@ impl TermNotesGuiApp {
                 Some(i) => i - 1,
             });
             self.scroll_lines = 0;
+            self.callout_open.clear();
         }
     }
 
@@ -303,6 +308,7 @@ impl TermNotesGuiApp {
         }) {
             self.active_note_idx = Some(idx);
             self.scroll_lines = 0;
+            self.callout_open.clear();
             self.status_msg = Some(format!("Opened [[{target}]]"));
         } else {
             self.status_msg = Some(format!("Note not found: [[{target}]]"));
@@ -588,6 +594,7 @@ impl eframe::App for TermNotesGuiApp {
             if let Some(idx) = select_note {
                 self.active_note_idx = Some(idx);
                 self.scroll_lines = 0;
+                self.callout_open.clear();
             }
         }
 
@@ -616,8 +623,15 @@ impl eframe::App for TermNotesGuiApp {
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                                 ui.set_max_width(full_cols_w);
-                                render_markdown_gui(ui, &note.content, row_h, &mut clicked_wiki);
+                                render_markdown_gui(
+                                    ui,
+                                    &note.content,
+                                    row_h,
+                                    &mut self.callout_open,
+                                    &mut clicked_wiki,
+                                );
                                 ui.add_space(row_h * 2.0);
                             });
                         let overflow_px = (out.content_size.y - full_rows_h).max(0.0);
@@ -649,7 +663,13 @@ impl eframe::App for TermNotesGuiApp {
 // Rich TUI-Aesthetic Markdown & Math Renderer
 // ============================================================================
 
-fn render_markdown_gui(ui: &mut egui::Ui, md: &str, row_h: f32, clicked_wiki: &mut Option<String>) {
+fn render_markdown_gui(
+    ui: &mut egui::Ui,
+    md: &str,
+    row_h: f32,
+    callout_open: &mut std::collections::HashMap<usize, bool>,
+    clicked_wiki: &mut Option<String>,
+) {
     let raw_lines: Vec<&str> = md.lines().collect();
     let mut i = 0usize;
 
@@ -786,8 +806,9 @@ fn render_markdown_gui(ui: &mut egui::Ui, md: &str, row_h: f32, clicked_wiki: &m
             continue;
         }
 
-        // Blockquotes & GitHub/Obsidian Callout Boxes (> [!NOTE], > ...)
+        // Blockquotes & GitHub/Obsidian Callout Boxes (> [!NOTE], > [!success]-, > ...)
         if trimmed.starts_with('>') {
+            let block_id = i;
             let mut quote_lines: Vec<String> = Vec::new();
             while i < raw_lines.len() && raw_lines[i].trim().starts_with('>') {
                 let stripped = raw_lines[i]
@@ -799,7 +820,14 @@ fn render_markdown_gui(ui: &mut egui::Ui, md: &str, row_h: f32, clicked_wiki: &m
                 quote_lines.push(stripped);
                 i += 1;
             }
-            render_blockquote_or_callout(ui, &quote_lines, row_h, clicked_wiki);
+            render_blockquote_or_callout(
+                ui,
+                block_id,
+                &quote_lines,
+                row_h,
+                callout_open,
+                clicked_wiki,
+            );
             continue;
         }
 
@@ -922,32 +950,50 @@ fn parse_heading(trimmed: &str) -> Option<(f32, Color32, &str)> {
     }
 }
 
-fn callout_style(kind: &str) -> Option<(&'static str, Color32)> {
-    match kind {
-        "[!NOTE]" => Some(("NOTE", C_CODE)),
-        "[!TIP]" => Some(("TIP", C_GREEN)),
-        "[!IMPORTANT]" => Some(("IMPORTANT", C_HEADING)),
-        "[!WARNING]" => Some(("WARNING", C_AMBER)),
-        "[!CAUTION]" => Some(("CAUTION", C_ROSE)),
-        _ => None,
-    }
+fn parse_callout_header(tok: &str) -> Option<(&'static str, Color32, Option<bool>)> {
+    let (base, fold) = if let Some(b) = tok.strip_suffix('-') {
+        (b, Some(false)) // collapsed by default
+    } else if let Some(b) = tok.strip_suffix('+') {
+        (b, Some(true)) // expanded by default
+    } else {
+        (tok, None)
+    };
+    let lower = base.to_ascii_lowercase();
+    let (label, color) = match lower.as_str() {
+        "[!note]" | "[!info]" => ("NOTE", C_CODE),
+        "[!tip]" | "[!hint]" => ("TIP", C_GREEN),
+        "[!success]" | "[!check]" | "[!done]" => ("SUCCESS", C_GREEN),
+        "[!question]" | "[!faq]" => ("QUESTION", C_AMBER),
+        "[!important]" | "[!abstract]" | "[!summary]" => ("IMPORTANT", C_HEADING),
+        "[!warning]" | "[!caution]" => ("WARNING", C_AMBER),
+        "[!danger]" | "[!error]" | "[!bug]" => ("CAUTION", C_ROSE),
+        "[!example]" => ("EXAMPLE", C_H4),
+        _ => return None,
+    };
+    Some((label, color, fold))
 }
 
 fn render_blockquote_or_callout(
     ui: &mut egui::Ui,
+    block_id: usize,
     lines: &[String],
     row_h: f32,
+    callout_open: &mut std::collections::HashMap<usize, bool>,
     clicked_wiki: &mut Option<String>,
 ) {
     if lines.is_empty() {
         return;
     }
     let first_tok = lines[0].split_whitespace().next().unwrap_or("");
-    let (callout_label, bar_color, start_idx) = if let Some((lbl, col)) = callout_style(first_tok) {
-        (Some(lbl), col, 1usize)
-    } else {
-        (None, C_HEADING, 0usize)
-    };
+    let (callout_meta, bar_color, start_idx) =
+        if let Some((lbl, col, fold)) = parse_callout_header(first_tok) {
+            (Some((lbl, fold)), col, 1usize)
+        } else {
+            (None, C_HEADING, 0usize)
+        };
+
+    let avail_w = ui.available_width();
+    let content_w = (avail_w - 20.0).max(160.0);
 
     let resp = egui::Frame::new()
         .fill(BG_PURE)
@@ -959,23 +1005,55 @@ fn render_blockquote_or_callout(
         })
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.set_min_width((ui.available_width() - 4.0).max(200.0));
-            if let Some(lbl) = callout_label {
-                ui.label(
-                    RichText::new(lbl)
-                        .font(font_bold(TERM_SIZE))
-                        .color(bar_color),
-                );
-                let rest = lines[0][first_tok.len()..].trim();
-                if !rest.is_empty() {
-                    render_inline_flow(ui, rest, TERM_SIZE, C_TEXT, false, clicked_wiki);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            ui.set_max_width(content_w);
+
+            let mut show_body = true;
+            if let Some((lbl, fold_default)) = callout_meta {
+                let title_rest = lines[0][first_tok.len()..].trim();
+                if let Some(default_open) = fold_default {
+                    let is_open = *callout_open.entry(block_id).or_insert(default_open);
+                    let arrow = if is_open { "▾ " } else { "▸ " };
+                    let header_txt = if title_rest.is_empty() {
+                        format!("{arrow}{lbl}")
+                    } else {
+                        format!("{arrow}{lbl} · {title_rest}")
+                    };
+                    let clicked = ui
+                        .add(
+                            egui::Label::new(
+                                RichText::new(header_txt)
+                                    .font(font_bold(TERM_SIZE))
+                                    .color(bar_color),
+                            )
+                            .sense(Sense::click()),
+                        )
+                        .clicked();
+                    if clicked {
+                        callout_open.insert(block_id, !is_open);
+                    }
+                    show_body = is_open;
+                } else {
+                    let header_txt = if title_rest.is_empty() {
+                        lbl.to_string()
+                    } else {
+                        format!("{lbl} · {title_rest}")
+                    };
+                    ui.label(
+                        RichText::new(header_txt)
+                            .font(font_bold(TERM_SIZE))
+                            .color(bar_color),
+                    );
                 }
             }
-            for ql in &lines[start_idx..] {
-                if ql.is_empty() {
-                    ui.add_space(row_h);
-                } else {
-                    render_inline_flow(ui, ql, TERM_SIZE, C_TEXT, false, clicked_wiki);
+
+            if show_body {
+                for ql in &lines[start_idx..] {
+                    if ql.is_empty() {
+                        ui.add_space(row_h);
+                    } else {
+                        render_inline_flow(ui, ql, TERM_SIZE, C_TEXT, false, clicked_wiki);
+                    }
                 }
             }
         });
@@ -1000,41 +1078,61 @@ fn render_table_gui(
     if cols == 0 {
         return;
     }
-    let total_w = (ui.available_width() - 8.0).max(320.0);
+    let total_w = (ui.available_width() - 4.0).max(240.0);
+    let col_gap = 14.0_f32;
+    let usable_w = (total_w - col_gap * (cols.saturating_sub(1)) as f32).max(160.0);
     let col_widths: Vec<f32> = if cols == 3 {
-        vec![total_w * 0.22, total_w * 0.36, total_w * 0.42]
+        vec![usable_w * 0.22, usable_w * 0.38, usable_w * 0.40]
     } else if cols == 2 {
-        vec![total_w * 0.30, total_w * 0.70]
+        vec![usable_w * 0.30, usable_w * 0.70]
     } else {
-        vec![total_w / cols as f32; cols]
+        vec![usable_w / cols as f32; cols]
     };
 
     for (r_idx, row) in rows.iter().enumerate() {
         let is_header = r_idx == 0;
-        ui.horizontal_top(|ui| {
+        let row_resp = ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
             for c in 0..cols {
                 let cell = row.get(c).map(|s| s.as_str()).unwrap_or("");
-                let w = (col_widths[c] - 14.0).max(60.0);
-                ui.allocate_ui(Vec2::new(w, 0.0), |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.set_max_width(w);
-                    render_inline_flow(
-                        ui,
-                        cell,
-                        TERM_SIZE,
-                        if is_header { C_HEADING } else { C_TEXT },
-                        is_header,
-                        clicked_wiki,
-                    );
-                });
+                let w = col_widths[c].max(48.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(w, 0.0),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                        ui.set_min_width(w);
+                        ui.set_max_width(w);
+                        render_inline_flow(
+                            ui,
+                            cell,
+                            TERM_SIZE,
+                            if is_header { C_HEADING } else { C_TEXT },
+                            is_header,
+                            clicked_wiki,
+                        );
+                    },
+                );
                 if c + 1 < cols {
-                    ui.add_space(8.0);
+                    ui.add_space(col_gap);
                 }
             }
         });
+
+        let rr = row_resp.response.rect;
+        let mut x = rr.left();
+        for c in 0..cols.saturating_sub(1) {
+            x += col_widths[c].max(48.0) + col_gap * 0.5;
+            ui.painter().line_segment(
+                [Pos2::new(x, rr.top()), Pos2::new(x, rr.bottom())],
+                Stroke::new(1.0_f32, C_BORDER),
+            );
+            x += col_gap * 0.5;
+        }
+
         if r_idx + 1 < rows.len() {
-            let (sep, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
+            let (sep, _) = ui.allocate_exact_size(Vec2::new(total_w, row_h), Sense::hover());
             let stroke_col = if is_header {
                 C_BORDER
             } else {
@@ -1051,7 +1149,7 @@ fn render_table_gui(
     }
 }
 
-/// Renders a `$$...$$` display math block snapped cleanly to integer `row_h` rows!
+/// Renders a `$$...$$` display math block snapped cleanly to exact integer `row_h` rows!
 fn render_display_math_gui(ui: &mut egui::Ui, raw: &str, row_h: f32) {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1067,7 +1165,6 @@ fn render_display_math_gui(ui: &mut egui::Ui, raw: &str, row_h: f32) {
         })
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.set_min_width((ui.available_width() - 4.0).max(200.0));
             if let Some((lhs, num, den, rhs)) = split_top_level_frac(trimmed) {
                 ui.horizontal(|ui| {
                     if !lhs.trim().is_empty() {
@@ -1086,8 +1183,9 @@ fn render_display_math_gui(ui: &mut egui::Ui, raw: &str, row_h: f32) {
                             ui.add_space(((bar_w - num_w) * 0.5).max(0.0));
                             ui.label(num_job);
                         });
+                        // Exact 1.0 * row_h bar height so total fraction = exact 3 * row_h (zero grid drift!)
                         let (bar_rect, _) =
-                            ui.allocate_exact_size(Vec2::new(bar_w, row_h * 0.5), Sense::hover());
+                            ui.allocate_exact_size(Vec2::new(bar_w, row_h), Sense::hover());
                         ui.painter().line_segment(
                             [
                                 Pos2::new(bar_rect.left(), bar_rect.center().y),

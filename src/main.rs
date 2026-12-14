@@ -32,6 +32,7 @@ const C_ITALIC: Color = Color::Rgb(220, 222, 228);
 const C_DIM: Color = Color::Rgb(110, 112, 122);
 const C_BORDER: Color = Color::Rgb(56, 58, 66);
 const C_AMBER: Color = Color::Rgb(235, 170, 75);
+const C_MATH: Color = Color::Rgb(229, 192, 123);
 const C_GREEN: Color = Color::Rgb(126, 204, 148);
 const C_ROSE: Color = Color::Rgb(232, 116, 132);
 
@@ -678,6 +679,69 @@ fn render_markdown(md: &str, max_width: usize) -> Vec<Line<'static>> {
             continue;
         }
 
+        // Display math block: $$...$$ (single-line or multi-line)
+        if let Some(after_open) = trimmed.strip_prefix("$$") {
+            active_callout_color = None;
+            let mut math_body = String::new();
+            if let Some(inline_body) = after_open.strip_suffix("$$") {
+                if !after_open.is_empty() && after_open.len() >= 2 {
+                    math_body.push_str(inline_body.trim());
+                    i += 1;
+                } else {
+                    i += 1;
+                    while i < raw_lines.len() {
+                        let ml = raw_lines[i].trim();
+                        if ml.ends_with("$$") {
+                            let part = ml.trim_end_matches("$$").trim();
+                            if !part.is_empty() {
+                                if !math_body.is_empty() {
+                                    math_body.push(' ');
+                                }
+                                math_body.push_str(part);
+                            }
+                            i += 1;
+                            break;
+                        }
+                        if !ml.is_empty() {
+                            if !math_body.is_empty() {
+                                math_body.push(' ');
+                            }
+                            math_body.push_str(ml);
+                        }
+                        i += 1;
+                    }
+                }
+            } else {
+                if !after_open.trim().is_empty() {
+                    math_body.push_str(after_open.trim());
+                }
+                i += 1;
+                while i < raw_lines.len() {
+                    let ml = raw_lines[i].trim();
+                    if ml.ends_with("$$") {
+                        let part = ml.trim_end_matches("$$").trim();
+                        if !part.is_empty() {
+                            if !math_body.is_empty() {
+                                math_body.push(' ');
+                            }
+                            math_body.push_str(part);
+                        }
+                        i += 1;
+                        break;
+                    }
+                    if !ml.is_empty() {
+                        if !math_body.is_empty() {
+                            math_body.push(' ');
+                        }
+                        math_body.push_str(ml);
+                    }
+                    i += 1;
+                }
+            }
+            render_display_math(&math_body, max_width, &mut out);
+            continue;
+        }
+
         // Fenced code block (```lang ... ```)
         if let Some(fence_rest) = trimmed.strip_prefix("```") {
             active_callout_color = None;
@@ -1046,6 +1110,17 @@ fn strip_md_markers(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0;
     while i < chars.len() {
+        // Inline LaTeX $...$ -> measure rendered Unicode length for exact table alignment!
+        if chars[i] == '$' && (i + 1 < chars.len() && chars[i + 1] != '$') {
+            if let Some(end) = chars[i + 1..].iter().position(|&c| c == '$') {
+                if end > 0 {
+                    let raw_math: String = chars[i + 1..i + 1 + end].iter().collect();
+                    out.push_str(&latex_to_unicode(&raw_math));
+                    i += end + 2;
+                    continue;
+                }
+            }
+        }
         if chars[i] == '[' {
             if let Some(close_b) = chars[i + 1..].iter().position(|&c| c == ']') {
                 let after = i + 1 + close_b + 1;
@@ -1065,7 +1140,7 @@ fn strip_md_markers(s: &str) -> String {
     out.replace("**", "").replace(['`', '*'], "")
 }
 
-/// Parses inline `` `code` ``, `[links](url)`, `**bold**`, and `*italic*` into styled Spans.
+/// Parses inline `` `code` ``, `$math$`, `[links](url)`, `**bold**`, and `*italic*` into styled Spans.
 fn parse_inline(text: &str, base: Style) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     let chars: Vec<char> = text.chars().collect();
@@ -1083,6 +1158,27 @@ fn parse_inline(text: &str, base: Style) -> Vec<Span<'static>> {
                 spans.push(Span::styled(code, Style::default().fg(C_CODE)));
                 i += end + 2;
                 continue;
+            }
+        }
+
+        // Inline LaTeX math: $...$
+        if chars[i] == '$' && (i + 1 < chars.len() && chars[i + 1] != '$') {
+            if let Some(end) = chars[i + 1..].iter().position(|&c| c == '$') {
+                if end > 0 {
+                    if !buf.is_empty() {
+                        spans.push(Span::styled(std::mem::take(&mut buf), base));
+                    }
+                    let raw_math: String = chars[i + 1..i + 1 + end].iter().collect();
+                    let rendered = latex_to_unicode(&raw_math);
+                    let math_style = if base.add_modifier.contains(Modifier::BOLD) {
+                        Style::default().fg(C_MATH).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(C_MATH)
+                    };
+                    spans.push(Span::styled(rendered, math_style));
+                    i += end + 2;
+                    continue;
+                }
             }
         }
 
@@ -1153,6 +1249,378 @@ fn parse_inline(text: &str, base: Style) -> Vec<Span<'static>> {
     spans
 }
 
+/// Renders a `$$...$$` display math block, drawing a real 3-line stacked Unicode fraction
+/// when a top-level `\frac{num}{den}` is present and fits within `max_width`.
+fn render_display_math(raw: &str, max_width: usize, out: &mut Vec<Line<'static>>) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+
+    if let Some((lhs_raw, num_raw, den_raw, rhs_raw)) = split_top_level_frac(trimmed) {
+        let lhs = latex_to_unicode(lhs_raw.trim());
+        let num = latex_to_unicode(num_raw.trim());
+        let den = latex_to_unicode(den_raw.trim());
+        let rhs = latex_to_unicode(rhs_raw.trim());
+
+        let lhs_str = if lhs.is_empty() {
+            String::new()
+        } else {
+            format!("{lhs} ")
+        };
+        let rhs_str = if rhs.is_empty() {
+            String::new()
+        } else {
+            format!(" {rhs}")
+        };
+        let frac_w = num.chars().count().max(den.chars().count()) + 2;
+        let total_w = 4 + lhs_str.chars().count() + frac_w + rhs_str.chars().count();
+
+        if total_w <= max_width {
+            let lhs_pad = " ".repeat(lhs_str.chars().count());
+            let num_left = (frac_w.saturating_sub(num.chars().count())) / 2;
+            let den_left = (frac_w.saturating_sub(den.chars().count())) / 2;
+            let bar = "─".repeat(frac_w);
+
+            let bar_span = Span::styled("│ ", Style::default().fg(C_MATH));
+            let math_st = Style::default().fg(C_MATH);
+
+            out.push(Line::from(vec![
+                bar_span.clone(),
+                Span::raw(format!("  {lhs_pad}{}", " ".repeat(num_left))),
+                Span::styled(num, math_st),
+            ]));
+            out.push(Line::from(vec![
+                bar_span.clone(),
+                Span::styled(format!("  {lhs_str}{bar}{rhs_str}"), math_st),
+            ]));
+            out.push(Line::from(vec![
+                bar_span,
+                Span::raw(format!("  {lhs_pad}{}", " ".repeat(den_left))),
+                Span::styled(den, math_st),
+            ]));
+            return;
+        }
+    }
+
+    let rendered = latex_to_unicode(trimmed);
+    let bar = vec![Span::styled("│ ", Style::default().fg(C_MATH))];
+    let spans = vec![Span::styled(rendered, Style::default().fg(C_MATH))];
+    out.extend(wrap_spans(&spans, max_width, bar.clone(), bar));
+}
+
+fn read_brace_group(chars: &[char], start: usize) -> Option<(String, usize)> {
+    let mut i = start;
+    while i < chars.len() && chars[i] == ' ' {
+        i += 1;
+    }
+    if i >= chars.len() {
+        return None;
+    }
+    if chars[i] != '{' {
+        return Some((chars[i].to_string(), i + 1));
+    }
+    let mut depth = 0usize;
+    let mut content = String::new();
+    let mut j = i;
+    while j < chars.len() {
+        let ch = chars[j];
+        if ch == '{' {
+            if depth > 0 {
+                content.push(ch);
+            }
+            depth += 1;
+        } else if ch == '}' {
+            depth -= 1;
+            if depth == 0 {
+                return Some((content, j + 1));
+            }
+            content.push(ch);
+        } else {
+            content.push(ch);
+        }
+        j += 1;
+    }
+    Some((content, j))
+}
+
+fn split_top_level_frac(s: &str) -> Option<(String, String, String, String)> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '{' {
+            depth += 1;
+        } else if chars[i] == '}' {
+            depth = depth.saturating_sub(1);
+        } else if depth == 0 && chars[i] == '\\' {
+            let rest: String = chars[i..].iter().collect();
+            if rest.starts_with(r"\frac") {
+                let after_cmd = i + 5;
+                if let Some((num, after_num)) = read_brace_group(&chars, after_cmd) {
+                    if let Some((den, after_den)) = read_brace_group(&chars, after_num) {
+                        let lhs: String = chars[..i].iter().collect();
+                        let rhs: String = chars[after_den..].iter().collect();
+                        return Some((lhs, num, den, rhs));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn to_superscript(s: &str) -> Option<String> {
+    let mut out = String::new();
+    for ch in s.chars() {
+        let mapped = match ch {
+            '0' => '⁰',
+            '1' => '¹',
+            '2' => '²',
+            '3' => '³',
+            '4' => '⁴',
+            '5' => '⁵',
+            '6' => '⁶',
+            '7' => '⁷',
+            '8' => '⁸',
+            '9' => '⁹',
+            '+' => '⁺',
+            '-' => '⁻',
+            '=' => '⁼',
+            '(' => '⁽',
+            ')' => '⁾',
+            'n' => 'ⁿ',
+            'i' => 'ⁱ',
+            ' ' => ' ',
+            _ => return None,
+        };
+        out.push(mapped);
+    }
+    Some(out)
+}
+
+fn to_subscript(s: &str) -> Option<String> {
+    let mut out = String::new();
+    for ch in s.chars() {
+        let mapped = match ch {
+            '0' => '₀',
+            '1' => '₁',
+            '2' => '₂',
+            '3' => '₃',
+            '4' => '₄',
+            '5' => '₅',
+            '6' => '₆',
+            '7' => '₇',
+            '8' => '₈',
+            '9' => '₉',
+            '+' => '₊',
+            '-' => '₋',
+            '=' => '₌',
+            '(' => '₍',
+            ')' => '₎',
+            'a' => 'ₐ',
+            'e' => 'ₑ',
+            'h' => 'ₕ',
+            'i' => 'ᵢ',
+            'j' => 'ⱼ',
+            'k' => 'ₖ',
+            'l' => 'ₗ',
+            'm' => 'ₘ',
+            'n' => 'ₙ',
+            'o' => 'ₒ',
+            'p' => 'ₚ',
+            'r' => 'ᵣ',
+            's' => 'ₛ',
+            't' => 'ₜ',
+            'u' => 'ᵤ',
+            'v' => 'ᵥ',
+            'x' => 'ₓ',
+            ' ' => ' ',
+            _ => return None,
+        };
+        out.push(mapped);
+    }
+    Some(out)
+}
+
+/// Converts common LaTeX math expressions into clean, readable Unicode for terminal display.
+fn latex_to_unicode(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::new();
+    let mut i = 0usize;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '\\' {
+            i += 1;
+            if i >= chars.len() {
+                break;
+            }
+            // Single-char escapes (\%, \_, \, \; \: \! \{ \})
+            if !chars[i].is_ascii_alphabetic() {
+                match chars[i] {
+                    '%' => out.push('%'),
+                    '_' => out.push('_'),
+                    '{' => out.push('{'),
+                    '}' => out.push('}'),
+                    ',' | ';' | ':' => out.push(' '),
+                    '!' => {}
+                    other => out.push(other),
+                }
+                i += 1;
+                continue;
+            }
+            let cmd_start = i;
+            while i < chars.len() && chars[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            let cmd: String = chars[cmd_start..i].iter().collect();
+            match cmd.as_str() {
+                "text" | "mathrm" | "mathbf" | "mathit" | "operatorname" | "mathcal" => {
+                    if let Some((inner, next_i)) = read_brace_group(&chars, i) {
+                        out.push_str(&latex_to_unicode(&inner));
+                        i = next_i;
+                    }
+                }
+                "frac" => {
+                    if let Some((num, after_num)) = read_brace_group(&chars, i) {
+                        if let Some((den, after_den)) = read_brace_group(&chars, after_num) {
+                            out.push_str(&format!(
+                                "({}) / ({})",
+                                latex_to_unicode(&num),
+                                latex_to_unicode(&den)
+                            ));
+                            i = after_den;
+                        }
+                    }
+                }
+                "sqrt" => {
+                    if let Some((inner, next_i)) = read_brace_group(&chars, i) {
+                        let u = latex_to_unicode(&inner);
+                        if u.chars().count() == 1 {
+                            out.push('√');
+                            out.push_str(&u);
+                        } else {
+                            out.push_str(&format!("√({u})"));
+                        }
+                        i = next_i;
+                    } else {
+                        out.push('√');
+                    }
+                }
+                "left" | "right" | "big" | "Big" | "bigl" | "bigr" => {}
+                "times" => out.push('×'),
+                "cdot" => out.push('·'),
+                "pm" => out.push('±'),
+                "mp" => out.push('∓'),
+                "approx" => out.push('≈'),
+                "neq" | "ne" => out.push('≠'),
+                "le" | "leq" => out.push('≤'),
+                "ge" | "geq" => out.push('≥'),
+                "infty" => out.push('∞'),
+                "sum" => out.push('∑'),
+                "prod" => out.push('∏'),
+                "int" => out.push('∫'),
+                "partial" => out.push('∂'),
+                "nabla" => out.push('∇'),
+                "in" => out.push('∈'),
+                "notin" => out.push('∉'),
+                "subset" => out.push('⊂'),
+                "subseteq" => out.push('⊆'),
+                "cup" => out.push('∪'),
+                "cap" => out.push('∩'),
+                "to" | "rightarrow" => out.push('→'),
+                "leftarrow" => out.push('←'),
+                "leftrightarrow" => out.push('↔'),
+                "Rightarrow" => out.push('⇒'),
+                "Leftrightarrow" => out.push('⇔'),
+                "forall" => out.push('∀'),
+                "exists" => out.push('∃'),
+                "equiv" => out.push('≡'),
+                "propto" => out.push('∝'),
+                "sim" => out.push('~'),
+                "circ" => out.push('∘'),
+                "dots" | "ldots" | "cdots" => out.push('…'),
+                "alpha" => out.push('α'),
+                "beta" => out.push('β'),
+                "gamma" => out.push('γ'),
+                "Gamma" => out.push('Γ'),
+                "delta" => out.push('δ'),
+                "Delta" => out.push('Δ'),
+                "epsilon" | "varepsilon" => out.push('ε'),
+                "zeta" => out.push('ζ'),
+                "eta" => out.push('η'),
+                "theta" | "vartheta" => out.push('θ'),
+                "Theta" => out.push('Θ'),
+                "lambda" => out.push('λ'),
+                "Lambda" => out.push('Λ'),
+                "mu" => out.push('μ'),
+                "nu" => out.push('ν'),
+                "xi" => out.push('ξ'),
+                "pi" => out.push('π'),
+                "Pi" => out.push('Π'),
+                "rho" => out.push('ρ'),
+                "sigma" => out.push('σ'),
+                "Sigma" => out.push('Σ'),
+                "tau" => out.push('τ'),
+                "phi" | "varphi" => out.push('φ'),
+                "Phi" => out.push('Φ'),
+                "chi" => out.push('χ'),
+                "psi" => out.push('ψ'),
+                "Psi" => out.push('Ψ'),
+                "omega" => out.push('ω'),
+                "Omega" => out.push('Ω'),
+                "log" | "ln" | "sin" | "cos" | "tan" | "exp" | "lim" | "min" | "max" | "arg" => {
+                    out.push_str(&cmd);
+                }
+                _ => {
+                    out.push_str(&cmd);
+                }
+            }
+            continue;
+        }
+
+        if ch == '^' {
+            if let Some((group, next_i)) = read_brace_group(&chars, i + 1) {
+                let inner = latex_to_unicode(&group);
+                if let Some(sup) = to_superscript(&inner) {
+                    out.push_str(&sup);
+                } else {
+                    out.push('^');
+                    out.push_str(&inner);
+                }
+                i = next_i;
+                continue;
+            }
+        }
+
+        if ch == '_' {
+            if let Some((group, next_i)) = read_brace_group(&chars, i + 1) {
+                let inner = latex_to_unicode(&group);
+                if let Some(sub) = to_subscript(&inner) {
+                    out.push_str(&sub);
+                } else {
+                    out.push('_');
+                    out.push_str(&inner);
+                }
+                i = next_i;
+                continue;
+            }
+        }
+
+        if ch == '{' || ch == '}' {
+            i += 1;
+            continue;
+        }
+
+        out.push(ch);
+        i += 1;
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1212,5 +1680,26 @@ mod tests {
             .any(|l| l.contains("this guide") && !l.contains("https://")));
         assert!(rendered.iter().any(|l| l.starts_with("1. First item")));
         assert!(rendered.iter().any(|l| l.contains("let x = 2 * 3 * 4;")));
+    }
+
+    #[test]
+    fn renders_inline_and_display_latex_math() {
+        assert_eq!(latex_to_unicode(r"R^2"), "R²");
+        assert_eq!(latex_to_unicode(r"6.2\times 10^{-98}"), "6.2× 10⁻⁹⁸");
+        assert_eq!(
+            latex_to_unicode(r"H = -\sum p_i \log_2 p_i"),
+            "H = -∑ pᵢ log₂ pᵢ"
+        );
+        assert_eq!(latex_to_unicode(r"T_0 \to \text{Wake}"), "T₀ → Wake");
+
+        let display = r"$$\text{Snappiness}_{250\text{ms}} = \frac{\text{Actual}}{\text{Ideal}} \times 100\%$$";
+        let lines = render_markdown(display, 80);
+        let joined: Vec<String> = lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        assert!(joined.iter().any(|l| l.contains("Actual")));
+        assert!(joined.iter().any(|l| l.contains("Ideal")));
+        assert!(joined.iter().any(|l| l.contains("─")));
     }
 }

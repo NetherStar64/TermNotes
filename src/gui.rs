@@ -116,6 +116,7 @@ fn setup_terminal_fonts_and_theme(ctx: &egui::Context) {
     visuals.widgets.hovered.bg_fill = Color32::TRANSPARENT;
     visuals.widgets.active.bg_fill = Color32::TRANSPARENT;
     visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(198, 120, 221, 70);
+    visuals.clip_rect_margin = 0.0;
     ctx.set_visuals(visuals);
 }
 
@@ -413,8 +414,11 @@ impl eframe::App for TermNotesGuiApp {
             }
         });
 
-        // Exact Windows Terminal cell dimensions (12pt Cascadia Mono: cell_w × row_h)
-        let row_h = ctx.fonts(|f| f.row_height(&font_mono(TERM_SIZE)));
+        // Exact Windows Terminal cell dimensions (12pt Cascadia Mono: cell_w × row_h),
+        // quantized to physical pixels so k * row_h never accumulates sub-pixel DPI rounding!
+        let ppp = ctx.pixels_per_point();
+        let raw_row_h = ctx.fonts(|f| f.row_height(&font_mono(TERM_SIZE)));
+        let row_h = (raw_row_h * ppp).round() / ppp;
         let cell_w = ctx.fonts(|f| f.glyph_width(&font_mono(TERM_SIZE), 'M'));
 
         // Snap outer viewport to exact integer multiples of (cell_w, row_h), padding any remainder with pure #000000 black!
@@ -626,6 +630,7 @@ impl eframe::App for TermNotesGuiApp {
                     ui.allocate_ui(Vec2::new(full_cols_w, full_rows_h), |ui| {
                         let out = egui::ScrollArea::vertical()
                             .id_salt(&note.path)
+                            .max_height(full_rows_h)
                             .enable_scrolling(false)
                             .scroll_bar_visibility(
                                 egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
@@ -677,15 +682,21 @@ impl eframe::App for TermNotesGuiApp {
 // Rich TUI-Aesthetic Markdown & Math Renderer
 // ============================================================================
 
-/// Pads the UI cursor down to the next exact integer multiple of `row_h` relative to
-/// `grid_origin_y`, guaranteeing zero cumulative vertical grid drift after any block.
+/// Snaps the UI cursor to an exact integer multiple of `row_h` relative to `grid_origin_y`.
+/// Tiny sub-row overshoots (<= 25% of a row from DPI pixel rounding) nudge back instead of
+/// inserting a fake blank row; larger remainders pad forward to the next grid line.
 fn snap_to_row_grid(ui: &mut egui::Ui, grid_origin_y: f32, row_h: f32) {
     let dy = ui.cursor().top() - grid_origin_y;
     if dy <= 0.0 || row_h <= 0.0 {
         return;
     }
     let rem = dy.rem_euclid(row_h);
-    if rem > 0.05 && (row_h - rem) > 0.05 {
+    if rem <= 0.01 || (row_h - rem) <= 0.01 {
+        return;
+    }
+    if rem <= row_h * 0.25 {
+        ui.add_space(-rem);
+    } else {
         ui.add_space(row_h - rem);
     }
 }

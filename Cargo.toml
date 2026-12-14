@@ -8,6 +8,13 @@ description = "Minimalist Obsidian-style terminal Markdown vault reader"
 name = "TermNotes"
 path = "src/main.rs"
 
+[[bin]]
+name = "TermNotesGUI"
+path = "src/gui.rs"
+
 [dependencies]
 crossterm = "0.28"
+eframe = "0.31"
+egui = "0.31"
+image = { version = "0.25", default-features = false, features = ["png"] }
 ratatui = "0.29"

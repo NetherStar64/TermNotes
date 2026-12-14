@@ -431,10 +431,12 @@ impl eframe::App for TermNotesGuiApp {
         if pad_y > 0.0 {
             egui::TopBottomPanel::top("pad_top")
                 .exact_height(pad_y)
+                .show_separator_line(false)
                 .frame(egui::Frame::new().fill(BG_PURE))
                 .show(ctx, |_| {});
             egui::TopBottomPanel::bottom("pad_bottom")
                 .exact_height(pad_y)
+                .show_separator_line(false)
                 .frame(egui::Frame::new().fill(BG_PURE))
                 .show(ctx, |_| {});
         }
@@ -442,11 +444,13 @@ impl eframe::App for TermNotesGuiApp {
             egui::SidePanel::left("pad_left")
                 .exact_width(pad_x)
                 .resizable(false)
+                .show_separator_line(false)
                 .frame(egui::Frame::new().fill(BG_PURE))
                 .show(ctx, |_| {});
             egui::SidePanel::right("pad_right")
                 .exact_width(pad_x)
                 .resizable(false)
+                .show_separator_line(false)
                 .frame(egui::Frame::new().fill(BG_PURE))
                 .show(ctx, |_| {});
         }
@@ -454,9 +458,11 @@ impl eframe::App for TermNotesGuiApp {
         // Bottom 2-row TUI Footer (exact 2 * row_h: 1 rule row + 1 status row!)
         egui::TopBottomPanel::bottom("tui_footer")
             .exact_height(row_h * 2.0)
+            .show_separator_line(false)
             .frame(egui::Frame::new().fill(BG_PURE).inner_margin(Margin::ZERO))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
+                ui.spacing_mut().interact_size.y = 0.0;
                 let (rule_rect, _) =
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
                 ui.painter().line_segment(
@@ -508,9 +514,11 @@ impl eframe::App for TermNotesGuiApp {
                 )
                 .show(ctx, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.spacing_mut().interact_size.y = 0.0;
                     ui.label(
                         RichText::new("Vault")
                             .font(font_bold(TERM_SIZE))
+                            .line_height(Some(row_h))
                             .color(C_HEADING),
                     );
 
@@ -519,6 +527,7 @@ impl eframe::App for TermNotesGuiApp {
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.spacing_mut().interact_size.y = 0.0;
                             for row in &self.tree_rows {
                                 match row {
                                     TreeRow::Folder {
@@ -536,6 +545,7 @@ impl eframe::App for TermNotesGuiApp {
                                                 egui::Label::new(
                                                     RichText::new(format!("{icon}{name}"))
                                                         .font(font_bold(TERM_SIZE))
+                                                        .line_height(Some(row_h))
                                                         .color(C_CODE),
                                                 )
                                                 .sense(Sense::click()),
@@ -565,6 +575,7 @@ impl eframe::App for TermNotesGuiApp {
                                                         } else {
                                                             font_mono(TERM_SIZE)
                                                         })
+                                                        .line_height(Some(row_h))
                                                         .color(if is_active {
                                                             C_HEADING
                                                         } else {
@@ -623,12 +634,15 @@ impl eframe::App for TermNotesGuiApp {
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.spacing_mut().interact_size.y = 0.0;
                                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                                 ui.set_max_width(full_cols_w);
+                                let grid_origin_y = ui.cursor().top();
                                 render_markdown_gui(
                                     ui,
                                     &note.content,
                                     row_h,
+                                    grid_origin_y,
                                     &mut self.callout_open,
                                     &mut clicked_wiki,
                                 );
@@ -663,10 +677,24 @@ impl eframe::App for TermNotesGuiApp {
 // Rich TUI-Aesthetic Markdown & Math Renderer
 // ============================================================================
 
+/// Pads the UI cursor down to the next exact integer multiple of `row_h` relative to
+/// `grid_origin_y`, guaranteeing zero cumulative vertical grid drift after any block.
+fn snap_to_row_grid(ui: &mut egui::Ui, grid_origin_y: f32, row_h: f32) {
+    let dy = ui.cursor().top() - grid_origin_y;
+    if dy <= 0.0 || row_h <= 0.0 {
+        return;
+    }
+    let rem = dy.rem_euclid(row_h);
+    if rem > 0.05 && (row_h - rem) > 0.05 {
+        ui.add_space(row_h - rem);
+    }
+}
+
 fn render_markdown_gui(
     ui: &mut egui::Ui,
     md: &str,
     row_h: f32,
+    grid_origin_y: f32,
     callout_open: &mut std::collections::HashMap<usize, bool>,
     clicked_wiki: &mut Option<String>,
 ) {
@@ -679,6 +707,7 @@ fn render_markdown_gui(
 
         if trimmed.is_empty() {
             ui.add_space(row_h);
+            snap_to_row_grid(ui, grid_origin_y, row_h);
             i += 1;
             continue;
         }
@@ -702,6 +731,7 @@ fn render_markdown_gui(
                 collect_until_dollars(&raw_lines, &mut i, &mut math_body);
             }
             render_display_math_gui(ui, &math_body, row_h);
+            snap_to_row_grid(ui, grid_origin_y, row_h);
             continue;
         }
 
@@ -724,10 +754,17 @@ fn render_markdown_gui(
                     ui.label(
                         RichText::new("╭─ ")
                             .font(font_mono(TERM_SIZE))
+                            .line_height(Some(row_h))
                             .color(C_BORDER),
                     );
-                    ui.label(RichText::new(lang).font(font_mono(TERM_SIZE)).color(C_DIM));
+                    ui.label(
+                        RichText::new(lang)
+                            .font(font_mono(TERM_SIZE))
+                            .line_height(Some(row_h))
+                            .color(C_DIM),
+                    );
                 });
+                snap_to_row_grid(ui, grid_origin_y, row_h);
             }
             let resp = egui::Frame::new()
                 .fill(BG_PURE)
@@ -741,6 +778,7 @@ fn render_markdown_gui(
                     ui.label(
                         RichText::new(code_lines.join("\n"))
                             .font(font_mono(TERM_SIZE))
+                            .line_height(Some(row_h))
                             .color(C_CODE_TEXT),
                     );
                 });
@@ -752,6 +790,7 @@ fn render_markdown_gui(
                 ],
                 Stroke::new(1.5_f32, C_BORDER),
             );
+            snap_to_row_grid(ui, grid_origin_y, row_h);
             continue;
         }
 
@@ -768,13 +807,15 @@ fn render_markdown_gui(
                 ],
                 Stroke::new(1.0_f32, C_BORDER),
             );
+            snap_to_row_grid(ui, grid_origin_y, row_h);
             i += 1;
             continue;
         }
 
         // Headings H1–H5 (exact 12pt = 16px, zero extra sub-row padding!)
         if let Some((size, color, text)) = parse_heading(trimmed) {
-            render_inline_flow(ui, text, size, color, true, clicked_wiki);
+            render_inline_flow(ui, text, size, row_h, color, true, clicked_wiki);
+            snap_to_row_grid(ui, grid_origin_y, row_h);
             i += 1;
             continue;
         }
@@ -801,7 +842,8 @@ fn render_markdown_gui(
                 i += 1;
             }
             if !table_rows.is_empty() {
-                render_table_gui(ui, &table_rows, row_h, clicked_wiki);
+                render_table_gui(ui, &table_rows, row_h, grid_origin_y, clicked_wiki);
+                snap_to_row_grid(ui, grid_origin_y, row_h);
             }
             continue;
         }
@@ -825,9 +867,11 @@ fn render_markdown_gui(
                 block_id,
                 &quote_lines,
                 row_h,
+                grid_origin_y,
                 callout_open,
                 clicked_wiki,
             );
+            snap_to_row_grid(ui, grid_origin_y, row_h);
             continue;
         }
 
@@ -842,6 +886,7 @@ fn render_markdown_gui(
             let indent = (indent_spaces / 2) as f32 * 20.0;
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
+                ui.spacing_mut().interact_size.y = 0.0;
                 ui.add_space(indent);
                 let (box_glyph, box_col) = if checked {
                     ("☑ ", C_GREEN)
@@ -851,14 +896,17 @@ fn render_markdown_gui(
                 ui.label(
                     RichText::new(box_glyph)
                         .font(font_mono(TERM_SIZE))
+                        .line_height(Some(row_h))
                         .color(box_col),
                 );
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.spacing_mut().interact_size.y = 0.0;
                     let col = if checked { C_DIM } else { C_TEXT };
-                    render_inline_flow(ui, rest, TERM_SIZE, col, false, clicked_wiki);
+                    render_inline_flow(ui, rest, TERM_SIZE, row_h, col, false, clicked_wiki);
                 });
             });
+            snap_to_row_grid(ui, grid_origin_y, row_h);
             i += 1;
             continue;
         }
@@ -868,17 +916,21 @@ fn render_markdown_gui(
             let indent = (indent_spaces / 2) as f32 * 20.0;
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
+                ui.spacing_mut().interact_size.y = 0.0;
                 ui.add_space(indent);
                 ui.label(
                     RichText::new(num_prefix)
                         .font(font_bold(TERM_SIZE))
+                        .line_height(Some(row_h))
                         .color(C_BOLD),
                 );
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    render_inline_flow(ui, rest, TERM_SIZE, C_TEXT, false, clicked_wiki);
+                    ui.spacing_mut().interact_size.y = 0.0;
+                    render_inline_flow(ui, rest, TERM_SIZE, row_h, C_TEXT, false, clicked_wiki);
                 });
             });
+            snap_to_row_grid(ui, grid_origin_y, row_h);
             i += 1;
             continue;
         }
@@ -891,19 +943,28 @@ fn render_markdown_gui(
             let indent = (indent_spaces / 2) as f32 * 20.0;
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
+                ui.spacing_mut().interact_size.y = 0.0;
                 ui.add_space(indent);
-                ui.label(RichText::new("• ").font(font_mono(TERM_SIZE)).color(C_TEXT));
+                ui.label(
+                    RichText::new("• ")
+                        .font(font_mono(TERM_SIZE))
+                        .line_height(Some(row_h))
+                        .color(C_TEXT),
+                );
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    render_inline_flow(ui, rest, TERM_SIZE, C_TEXT, false, clicked_wiki);
+                    ui.spacing_mut().interact_size.y = 0.0;
+                    render_inline_flow(ui, rest, TERM_SIZE, row_h, C_TEXT, false, clicked_wiki);
                 });
             });
+            snap_to_row_grid(ui, grid_origin_y, row_h);
             i += 1;
             continue;
         }
 
         // Regular paragraph
-        render_inline_flow(ui, trimmed, TERM_SIZE, C_TEXT, false, clicked_wiki);
+        render_inline_flow(ui, trimmed, TERM_SIZE, row_h, C_TEXT, false, clicked_wiki);
+        snap_to_row_grid(ui, grid_origin_y, row_h);
         i += 1;
     }
 }
@@ -978,6 +1039,7 @@ fn render_blockquote_or_callout(
     block_id: usize,
     lines: &[String],
     row_h: f32,
+    grid_origin_y: f32,
     callout_open: &mut std::collections::HashMap<usize, bool>,
     clicked_wiki: &mut Option<String>,
 ) {
@@ -1005,6 +1067,7 @@ fn render_blockquote_or_callout(
         })
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            ui.spacing_mut().interact_size.y = 0.0;
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             ui.set_max_width(content_w);
 
@@ -1024,6 +1087,7 @@ fn render_blockquote_or_callout(
                             egui::Label::new(
                                 RichText::new(header_txt)
                                     .font(font_bold(TERM_SIZE))
+                                    .line_height(Some(row_h))
                                     .color(bar_color),
                             )
                             .sense(Sense::click()),
@@ -1042,6 +1106,7 @@ fn render_blockquote_or_callout(
                     ui.label(
                         RichText::new(header_txt)
                             .font(font_bold(TERM_SIZE))
+                            .line_height(Some(row_h))
                             .color(bar_color),
                     );
                 }
@@ -1052,8 +1117,9 @@ fn render_blockquote_or_callout(
                     if ql.is_empty() {
                         ui.add_space(row_h);
                     } else {
-                        render_inline_flow(ui, ql, TERM_SIZE, C_TEXT, false, clicked_wiki);
+                        render_inline_flow(ui, ql, TERM_SIZE, row_h, C_TEXT, false, clicked_wiki);
                     }
+                    snap_to_row_grid(ui, grid_origin_y, row_h);
                 }
             }
         });
@@ -1072,6 +1138,7 @@ fn render_table_gui(
     ui: &mut egui::Ui,
     rows: &[Vec<String>],
     row_h: f32,
+    grid_origin_y: f32,
     clicked_wiki: &mut Option<String>,
 ) {
     let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
@@ -1093,6 +1160,7 @@ fn render_table_gui(
         let is_header = r_idx == 0;
         let row_resp = ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
+            ui.spacing_mut().interact_size.y = 0.0;
             for c in 0..cols {
                 let cell = row.get(c).map(|s| s.as_str()).unwrap_or("");
                 let w = col_widths[c].max(48.0);
@@ -1101,6 +1169,7 @@ fn render_table_gui(
                     egui::Layout::top_down(egui::Align::LEFT),
                     |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.spacing_mut().interact_size.y = 0.0;
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                         ui.set_min_width(w);
                         ui.set_max_width(w);
@@ -1108,6 +1177,7 @@ fn render_table_gui(
                             ui,
                             cell,
                             TERM_SIZE,
+                            row_h,
                             if is_header { C_HEADING } else { C_TEXT },
                             is_header,
                             clicked_wiki,
@@ -1120,12 +1190,14 @@ fn render_table_gui(
             }
         });
 
+        snap_to_row_grid(ui, grid_origin_y, row_h);
         let rr = row_resp.response.rect;
+        let row_bottom = ui.cursor().top().max(rr.bottom());
         let mut x = rr.left();
         for c in 0..cols.saturating_sub(1) {
             x += col_widths[c].max(48.0) + col_gap * 0.5;
             ui.painter().line_segment(
-                [Pos2::new(x, rr.top()), Pos2::new(x, rr.bottom())],
+                [Pos2::new(x, rr.top()), Pos2::new(x, row_bottom)],
                 Stroke::new(1.0_f32, C_BORDER),
             );
             x += col_gap * 0.5;
@@ -1145,6 +1217,7 @@ fn render_table_gui(
                 ],
                 Stroke::new(1.0_f32, stroke_col),
             );
+            snap_to_row_grid(ui, grid_origin_y, row_h);
         }
     }
 }
@@ -1165,21 +1238,25 @@ fn render_display_math_gui(ui: &mut egui::Ui, raw: &str, row_h: f32) {
         })
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            ui.spacing_mut().interact_size.y = 0.0;
             if let Some((lhs, num, den, rhs)) = split_top_level_frac(trimmed) {
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().interact_size.y = 0.0;
                     if !lhs.trim().is_empty() {
-                        ui.label(build_math_job(lhs.trim(), TERM_SIZE, C_MATH, false));
+                        ui.label(build_math_job(lhs.trim(), TERM_SIZE, row_h, C_MATH, false));
                         ui.add_space(6.0);
                     }
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        let num_job = build_math_job(num.trim(), TERM_SIZE, C_MATH, false);
-                        let den_job = build_math_job(den.trim(), TERM_SIZE, C_MATH, false);
+                        ui.spacing_mut().interact_size.y = 0.0;
+                        let num_job = build_math_job(num.trim(), TERM_SIZE, row_h, C_MATH, false);
+                        let den_job = build_math_job(den.trim(), TERM_SIZE, row_h, C_MATH, false);
                         let num_w = ui.fonts(|f| f.layout_job(num_job.clone()).size().x);
                         let den_w = ui.fonts(|f| f.layout_job(den_job.clone()).size().x);
                         let bar_w = num_w.max(den_w) + 12.0;
 
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().interact_size.y = 0.0;
                             ui.add_space(((bar_w - num_w) * 0.5).max(0.0));
                             ui.label(num_job);
                         });
@@ -1194,17 +1271,18 @@ fn render_display_math_gui(ui: &mut egui::Ui, raw: &str, row_h: f32) {
                             Stroke::new(1.2_f32, C_MATH),
                         );
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().interact_size.y = 0.0;
                             ui.add_space(((bar_w - den_w) * 0.5).max(0.0));
                             ui.label(den_job);
                         });
                     });
                     if !rhs.trim().is_empty() {
                         ui.add_space(6.0);
-                        ui.label(build_math_job(rhs.trim(), TERM_SIZE, C_MATH, false));
+                        ui.label(build_math_job(rhs.trim(), TERM_SIZE, row_h, C_MATH, false));
                     }
                 });
             } else {
-                ui.label(build_math_job(trimmed, TERM_SIZE, C_MATH, false));
+                ui.label(build_math_job(trimmed, TERM_SIZE, row_h, C_MATH, false));
             }
         });
 
@@ -1231,6 +1309,7 @@ fn render_inline_flow(
     ui: &mut egui::Ui,
     text: &str,
     size: f32,
+    row_h: f32,
     base_color: Color32,
     base_bold: bool,
     clicked_wiki: &mut Option<String>,
@@ -1238,15 +1317,16 @@ fn render_inline_flow(
     let has_interactive = (text.contains('[') && text.contains("](")) || text.contains("[[");
     if !has_interactive {
         let mut job = egui::text::LayoutJob::default();
-        append_inline_to_job(&mut job, text, size, base_color, base_bold, false);
+        append_inline_to_job(&mut job, text, size, row_h, base_color, base_bold, false);
         ui.label(job);
         return;
     }
 
     // Split into LayoutJob chunks and clickable Link / WikiLink buttons cleanly wrapped
-    let pieces = split_interactive_pieces(text, size, base_color, base_bold);
+    let pieces = split_interactive_pieces(text, size, row_h, base_color, base_bold);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        ui.spacing_mut().interact_size.y = 0.0;
         for piece in pieces {
             match piece {
                 InlinePiece::Job(job) => {
@@ -1257,6 +1337,7 @@ fn render_inline_flow(
                         egui::Label::new(
                             RichText::new(label)
                                 .font(font_mono(size))
+                                .line_height(Some(row_h))
                                 .color(C_CODE)
                                 .underline(),
                         )
@@ -1272,6 +1353,7 @@ fn render_inline_flow(
                         egui::Label::new(
                             RichText::new(label)
                                 .font(font_mono(size))
+                                .line_height(Some(row_h))
                                 .color(C_HEADING)
                                 .underline(),
                         )
@@ -1290,6 +1372,7 @@ fn render_inline_flow(
 fn split_interactive_pieces(
     text: &str,
     size: f32,
+    row_h: f32,
     base_color: Color32,
     base_bold: bool,
 ) -> Vec<InlinePiece> {
@@ -1301,7 +1384,7 @@ fn split_interactive_pieces(
     let flush_buf = |buf: &mut String, out: &mut Vec<InlinePiece>| {
         if !buf.is_empty() {
             let mut job = egui::text::LayoutJob::default();
-            append_inline_to_job(&mut job, buf, size, base_color, base_bold, false);
+            append_inline_to_job(&mut job, buf, size, row_h, base_color, base_bold, false);
             out.push(InlinePiece::Job(job));
             buf.clear();
         }
@@ -1356,7 +1439,7 @@ fn split_interactive_pieces(
     out
 }
 
-fn make_text_format(size: f32, color: Color32, bold: bool, italic: bool) -> TextFormat {
+fn make_text_format(size: f32, row_h: f32, color: Color32, bold: bool, italic: bool) -> TextFormat {
     let font_id = match (bold, italic) {
         (true, true) => font_bold_italic(size),
         (true, false) => font_bold(size),
@@ -1366,6 +1449,7 @@ fn make_text_format(size: f32, color: Color32, bold: bool, italic: bool) -> Text
     TextFormat {
         font_id,
         color,
+        line_height: Some(row_h),
         ..Default::default()
     }
 }
@@ -1374,6 +1458,7 @@ fn append_inline_to_job(
     job: &mut egui::text::LayoutJob,
     text: &str,
     size: f32,
+    row_h: f32,
     base_color: Color32,
     bold: bool,
     italic: bool,
@@ -1381,7 +1466,7 @@ fn append_inline_to_job(
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0usize;
     let mut buf = String::new();
-    let base_fmt = make_text_format(size, base_color, bold, italic);
+    let base_fmt = make_text_format(size, row_h, base_color, bold, italic);
 
     while i < chars.len() {
         // Inline code: `...`
@@ -1393,7 +1478,7 @@ fn append_inline_to_job(
                 }
                 let code: String = chars[i + 1..i + 1 + end].iter().collect();
                 // Pure flat terminal inline code: sky-blue text on pure black (no pill background!)
-                let fmt = make_text_format(size, C_CODE, bold, false);
+                let fmt = make_text_format(size, row_h, C_CODE, bold, false);
                 job.append(&code, 0.0, fmt);
                 i += end + 2;
                 continue;
@@ -1409,7 +1494,7 @@ fn append_inline_to_job(
                         buf.clear();
                     }
                     let raw_math: String = chars[i + 1..i + 1 + end].iter().collect();
-                    append_math_to_job(job, &raw_math, size, C_MATH, bold);
+                    append_math_to_job(job, &raw_math, size, row_h, C_MATH, bold);
                     i += end + 2;
                     continue;
                 }
@@ -1426,7 +1511,7 @@ fn append_inline_to_job(
                     buf.clear();
                 }
                 let inner: String = chars[i + 2..end].iter().collect();
-                let mut fmt = make_text_format(size, C_DIM, bold, italic);
+                let mut fmt = make_text_format(size, row_h, C_DIM, bold, italic);
                 fmt.strikethrough = Stroke::new(1.0_f32, C_DIM);
                 job.append(&inner, 0.0, fmt);
                 i = end + 2;
@@ -1444,7 +1529,7 @@ fn append_inline_to_job(
                     buf.clear();
                 }
                 let inner: String = chars[i + 2..end].iter().collect();
-                let mut fmt = make_text_format(size, C_BOLD, bold, italic);
+                let mut fmt = make_text_format(size, row_h, C_BOLD, bold, italic);
                 fmt.background = BG_HIGHLIGHT;
                 job.append(&inner, 0.0, fmt);
                 i = end + 2;
@@ -1462,7 +1547,7 @@ fn append_inline_to_job(
                     buf.clear();
                 }
                 let inner: String = chars[i + 2..end].iter().collect();
-                append_inline_to_job(job, &inner, size, C_BOLD, true, italic);
+                append_inline_to_job(job, &inner, size, row_h, C_BOLD, true, italic);
                 i = end + 2;
                 continue;
             }
@@ -1477,7 +1562,7 @@ fn append_inline_to_job(
                         buf.clear();
                     }
                     let inner: String = chars[i + 1..i + 1 + end].iter().collect();
-                    append_inline_to_job(job, &inner, size, C_ITALIC, bold, true);
+                    append_inline_to_job(job, &inner, size, row_h, C_ITALIC, bold, true);
                     i += end + 2;
                     continue;
                 }
@@ -1502,7 +1587,7 @@ fn append_inline_to_job(
                 i += 1;
             }
             let tag: String = chars[start..i].iter().collect();
-            let fmt = make_text_format(size, C_GREEN, false, false);
+            let fmt = make_text_format(size, row_h, C_GREEN, false, false);
             job.append(&tag, 0.0, fmt);
             continue;
         }
@@ -1520,9 +1605,15 @@ fn append_inline_to_job(
 // Crisp GUI LaTeX Math Layout (Real Baseline-Shifted Super/Subscripts!)
 // ============================================================================
 
-fn build_math_job(raw: &str, size: f32, color: Color32, bold: bool) -> egui::text::LayoutJob {
+fn build_math_job(
+    raw: &str,
+    size: f32,
+    row_h: f32,
+    color: Color32,
+    bold: bool,
+) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
-    append_math_to_job(&mut job, raw, size, color, bold);
+    append_math_to_job(&mut job, raw, size, row_h, color, bold);
     job
 }
 
@@ -1530,13 +1621,14 @@ fn append_math_to_job(
     job: &mut egui::text::LayoutJob,
     raw: &str,
     size: f32,
+    row_h: f32,
     color: Color32,
     bold: bool,
 ) {
     let chars: Vec<char> = raw.chars().collect();
     let mut i = 0usize;
     let mut buf = String::new();
-    let normal_fmt = make_text_format(size, color, bold, false);
+    let normal_fmt = make_text_format(size, row_h, color, bold, false);
 
     let flush = |job: &mut egui::text::LayoutJob, buf: &mut String| {
         if !buf.is_empty() {
@@ -1574,7 +1666,7 @@ fn append_math_to_job(
                 "text" | "mathrm" | "mathbf" | "mathit" | "operatorname" | "mathcal" => {
                     if let Some((inner, next_i)) = read_brace_group(&chars, i) {
                         flush(job, &mut buf);
-                        append_math_to_job(job, &inner, size, color, bold);
+                        append_math_to_job(job, &inner, size, row_h, color, bold);
                         i = next_i;
                     }
                 }
@@ -1583,9 +1675,9 @@ fn append_math_to_job(
                         if let Some((den, after_den)) = read_brace_group(&chars, after_num) {
                             flush(job, &mut buf);
                             job.append("(", 0.0, normal_fmt.clone());
-                            append_math_to_job(job, &num, size, color, bold);
+                            append_math_to_job(job, &num, size, row_h, color, bold);
                             job.append(")/(", 0.0, normal_fmt.clone());
-                            append_math_to_job(job, &den, size, color, bold);
+                            append_math_to_job(job, &den, size, row_h, color, bold);
                             job.append(")", 0.0, normal_fmt.clone());
                             i = after_den;
                         }
@@ -1595,7 +1687,7 @@ fn append_math_to_job(
                     if let Some((inner, next_i)) = read_brace_group(&chars, i) {
                         flush(job, &mut buf);
                         job.append("√(", 0.0, normal_fmt.clone());
-                        append_math_to_job(job, &inner, size, color, bold);
+                        append_math_to_job(job, &inner, size, row_h, color, bold);
                         job.append(")", 0.0, normal_fmt.clone());
                         i = next_i;
                     } else {
@@ -1676,9 +1768,9 @@ fn append_math_to_job(
         if ch == '^' {
             if let Some((group, next_i)) = read_brace_group(&chars, i + 1) {
                 flush(job, &mut buf);
-                let mut sup_fmt = make_text_format(size * 0.72, color, bold, false);
+                let mut sup_fmt = make_text_format(size * 0.72, row_h, color, bold, false);
                 sup_fmt.valign = egui::Align::TOP;
-                let inner_plain = flatten_math_plain(&group);
+                let inner_plain = flatten_math_plain(&group, row_h);
                 job.append(&inner_plain, 0.0, sup_fmt);
                 i = next_i;
                 continue;
@@ -1689,9 +1781,9 @@ fn append_math_to_job(
         if ch == '_' {
             if let Some((group, next_i)) = read_brace_group(&chars, i + 1) {
                 flush(job, &mut buf);
-                let mut sub_fmt = make_text_format(size * 0.72, color, bold, false);
+                let mut sub_fmt = make_text_format(size * 0.72, row_h, color, bold, false);
                 sub_fmt.valign = egui::Align::BOTTOM;
-                let inner_plain = flatten_math_plain(&group);
+                let inner_plain = flatten_math_plain(&group, row_h);
                 job.append(&inner_plain, 0.0, sub_fmt);
                 i = next_i;
                 continue;
@@ -1710,9 +1802,9 @@ fn append_math_to_job(
     flush(job, &mut buf);
 }
 
-fn flatten_math_plain(raw: &str) -> String {
+fn flatten_math_plain(raw: &str, row_h: f32) -> String {
     let mut job = egui::text::LayoutJob::default();
-    append_math_to_job(&mut job, raw, 10.0, C_MATH, false);
+    append_math_to_job(&mut job, raw, 10.0, row_h, C_MATH, false);
     job.text
 }
 

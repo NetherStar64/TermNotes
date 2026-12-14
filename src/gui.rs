@@ -28,9 +28,8 @@ const C_MATH: Color32 = Color32::from_rgb(229, 192, 123);
 const C_GREEN: Color32 = Color32::from_rgb(126, 204, 148);
 const C_ROSE: Color32 = Color32::from_rgb(232, 116, 132);
 
-/// Single uniform Windows Terminal monospace size everywhere (H1–H5, body, sidebar, code, tables).
-const TERM_SIZE: f32 = 14.0;
-const LINE_STEP_PX: f32 = 20.0;
+/// Exact Windows Terminal 12 pt (`12 * 96 / 72 = 16.0` logical px) uniform monospace size.
+const TERM_SIZE: f32 = 16.0;
 
 fn font_mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
@@ -397,13 +396,16 @@ impl eframe::App for TermNotesGuiApp {
             }
         });
 
+        // Exact terminal row height (matches Windows Terminal 12pt × 1.2 line height)
+        let row_h = ctx.fonts(|f| f.row_height(&font_mono(TERM_SIZE)));
+
         // Bottom 1-line TUI Footer
         egui::TopBottomPanel::bottom("tui_footer")
-            .exact_height(28.0)
+            .exact_height(row_h + 10.0)
             .frame(
                 egui::Frame::new()
                     .fill(BG_PURE)
-                    .inner_margin(Margin::symmetric(12, 5))
+                    .inner_margin(Margin::symmetric(12, 4))
                     .stroke(Stroke::new(1.0_f32, C_BORDER)),
             )
             .show(ctx, |ui| {
@@ -412,41 +414,46 @@ impl eframe::App for TermNotesGuiApp {
                         RichText::new(
                             "↑/↓ scroll · [ / ] note · b sidebar · e edit · r reload · q quit",
                         )
-                        .font(font_mono(12.5))
+                        .font(font_mono(TERM_SIZE))
                         .color(C_DIM),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let badge = self.status_msg.as_deref().unwrap_or("TermNotes · vault");
-                        ui.label(RichText::new(badge).font(font_mono(12.5)).color(C_AMBER));
+                        ui.label(
+                            RichText::new(badge)
+                                .font(font_mono(TERM_SIZE))
+                                .color(C_AMBER),
+                        );
                     });
                 });
             });
 
-        // Left Vault Sidebar (identical TUI structure, mouse-clickable + collapsible folders!)
+        // Left Vault Sidebar (identical TUI structure, 12pt Cascadia Mono, zero pixel drift!)
         if self.show_sidebar {
             let mut toggle_folder: Option<PathBuf> = None;
             let mut select_note: Option<usize> = None;
 
             egui::SidePanel::left("vault_sidebar")
-                .exact_width(270.0)
+                .exact_width(300.0)
                 .resizable(false)
                 .frame(
                     egui::Frame::new()
                         .fill(BG_PURE)
-                        .inner_margin(Margin::symmetric(10, 10))
+                        .inner_margin(Margin::symmetric(10, 8))
                         .stroke(Stroke::new(1.0_f32, C_BORDER)),
                 )
                 .show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     ui.label(
                         RichText::new("Vault")
-                            .font(font_bold(13.5))
+                            .font(font_bold(TERM_SIZE))
                             .color(C_HEADING),
                     );
-                    ui.add_space(6.0);
 
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
                             for row in &self.tree_rows {
                                 match row {
                                     TreeRow::Folder {
@@ -455,17 +462,17 @@ impl eframe::App for TermNotesGuiApp {
                                         depth,
                                         expanded,
                                     } => {
-                                        let indent = *depth as f32 * 14.0;
+                                        let indent = *depth as f32 * 16.0;
                                         let icon = if *expanded { "▾ " } else { "▸ " };
                                         ui.horizontal(|ui| {
                                             ui.add_space(indent);
                                             let resp = ui.add(
-                                                egui::Button::new(
+                                                egui::Label::new(
                                                     RichText::new(format!("{icon}{name}"))
-                                                        .font(font_bold(12.5))
+                                                        .font(font_bold(TERM_SIZE))
                                                         .color(C_CODE),
                                                 )
-                                                .frame(false),
+                                                .sense(Sense::click()),
                                             );
                                             if resp.clicked() {
                                                 toggle_folder = Some(rel_path.clone());
@@ -473,7 +480,7 @@ impl eframe::App for TermNotesGuiApp {
                                         });
                                     }
                                     TreeRow::Note { note_idx, depth } => {
-                                        let indent = *depth as f32 * 14.0;
+                                        let indent = *depth as f32 * 16.0;
                                         let is_active = self.active_note_idx == Some(*note_idx);
                                         let marker = if is_active { "▸ " } else { "  " };
                                         let title = &self.notes[*note_idx].title;
@@ -481,15 +488,15 @@ impl eframe::App for TermNotesGuiApp {
                                             ui.add_space(indent);
                                             let label = truncate_ellipsis(
                                                 title,
-                                                28usize.saturating_sub(*depth * 2),
+                                                26usize.saturating_sub(*depth * 2),
                                             );
                                             let resp = ui.add(
-                                                egui::Button::new(
+                                                egui::Label::new(
                                                     RichText::new(format!("{marker}{label}"))
                                                         .font(if is_active {
-                                                            font_bold(12.5)
+                                                            font_bold(TERM_SIZE)
                                                         } else {
-                                                            font_mono(12.5)
+                                                            font_mono(TERM_SIZE)
                                                         })
                                                         .color(if is_active {
                                                             C_HEADING
@@ -497,7 +504,7 @@ impl eframe::App for TermNotesGuiApp {
                                                             C_TEXT
                                                         }),
                                                 )
-                                                .frame(false),
+                                                .sense(Sense::click()),
                                             );
                                             if resp.clicked() {
                                                 select_note = Some(*note_idx);
@@ -505,7 +512,6 @@ impl eframe::App for TermNotesGuiApp {
                                         });
                                     }
                                 }
-                                ui.add_space(1.0);
                             }
                         });
                 });
@@ -524,30 +530,35 @@ impl eframe::App for TermNotesGuiApp {
             }
         }
 
-        // Main Reader Pane (discrete line-snapped terminal scrolling!)
+        // Main Reader Pane (strict integer row_h grid — zero half-sliced lines!)
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(BG_PURE)
-                    .inner_margin(Margin::symmetric(24, 14)),
+                    .inner_margin(Margin::symmetric(20, 8)),
             )
             .show(ctx, |ui| {
                 if let Some(note) = self.current_note().cloned() {
                     let mut clicked_wiki: Option<String> = None;
-                    let view_h = ui.available_height();
-                    let out = egui::ScrollArea::vertical()
-                        .id_salt(&note.path)
-                        .enable_scrolling(false)
-                        .vertical_scroll_offset(self.scroll_lines as f32 * LINE_STEP_PX)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.set_max_width((ui.available_width() - 12.0).max(320.0));
-                            render_markdown_gui(ui, &note.content, &mut clicked_wiki);
-                            ui.add_space(40.0);
-                        });
-                    let overflow_px = (out.content_size.y - view_h).max(0.0);
-                    self.max_scroll_lines = (overflow_px / LINE_STEP_PX).ceil() as i32;
-                    self.scroll_lines = self.scroll_lines.clamp(0, self.max_scroll_lines);
+                    // Clip viewport to an exact integer number of terminal rows so bottom line is never half-sliced!
+                    let avail = ui.available_size();
+                    let full_rows_h = (avail.y / row_h).floor().max(1.0) * row_h;
+                    ui.allocate_ui(Vec2::new(avail.x, full_rows_h), |ui| {
+                        let out = egui::ScrollArea::vertical()
+                            .id_salt(&note.path)
+                            .enable_scrolling(false)
+                            .vertical_scroll_offset(self.scroll_lines as f32 * row_h)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.set_max_width((ui.available_width() - 12.0).max(320.0));
+                                render_markdown_gui(ui, &note.content, row_h, &mut clicked_wiki);
+                                ui.add_space(row_h * 2.0);
+                            });
+                        let overflow_px = (out.content_size.y - full_rows_h).max(0.0);
+                        self.max_scroll_lines = (overflow_px / row_h).ceil() as i32;
+                        self.scroll_lines = self.scroll_lines.clamp(0, self.max_scroll_lines);
+                    });
                     if let Some(w) = clicked_wiki {
                         self.pending_wikilink = Some(w);
                     }
@@ -573,7 +584,7 @@ impl eframe::App for TermNotesGuiApp {
 // Rich TUI-Aesthetic Markdown & Math Renderer
 // ============================================================================
 
-fn render_markdown_gui(ui: &mut egui::Ui, md: &str, clicked_wiki: &mut Option<String>) {
+fn render_markdown_gui(ui: &mut egui::Ui, md: &str, row_h: f32, clicked_wiki: &mut Option<String>) {
     let raw_lines: Vec<&str> = md.lines().collect();
     let mut i = 0usize;
 
@@ -582,7 +593,7 @@ fn render_markdown_gui(ui: &mut egui::Ui, md: &str, clicked_wiki: &mut Option<St
         let trimmed = line.trim();
 
         if trimmed.is_empty() {
-            ui.add_space(6.0);
+            ui.add_space(row_h);
             i += 1;
             continue;
         }
@@ -605,12 +616,11 @@ fn render_markdown_gui(ui: &mut egui::Ui, md: &str, clicked_wiki: &mut Option<St
                 i += 1;
                 collect_until_dollars(&raw_lines, &mut i, &mut math_body);
             }
-            render_display_math_gui(ui, &math_body);
-            ui.add_space(6.0);
+            render_display_math_gui(ui, &math_body, row_h);
             continue;
         }
 
-        // Fenced code block: flat terminal style (╭─ lang + │ code, zero rounded box!)
+        // Fenced code block: flat terminal style (╭─ lang + │ code, exact row_h alignment!)
         if let Some(fence_rest) = trimmed.strip_prefix("```") {
             let lang = fence_rest.trim();
             i += 1;
@@ -637,10 +647,10 @@ fn render_markdown_gui(ui: &mut egui::Ui, md: &str, clicked_wiki: &mut Option<St
             let resp = egui::Frame::new()
                 .fill(BG_PURE)
                 .inner_margin(Margin {
-                    left: 14,
+                    left: 16,
                     right: 4,
-                    top: 2,
-                    bottom: 2,
+                    top: 0,
+                    bottom: 0,
                 })
                 .show(ui, |ui| {
                     ui.label(
@@ -657,14 +667,13 @@ fn render_markdown_gui(ui: &mut egui::Ui, md: &str, clicked_wiki: &mut Option<St
                 ],
                 Stroke::new(1.5_f32, C_BORDER),
             );
-            ui.add_space(6.0);
             continue;
         }
 
-        // Horizontal rule
+        // Horizontal rule (exact 1 terminal row high!)
         if trimmed == "---" || trimmed == "***" {
             let (rect, _) = ui.allocate_exact_size(
-                Vec2::new(ui.available_width().min(760.0), 10.0),
+                Vec2::new(ui.available_width().min(760.0), row_h),
                 Sense::hover(),
             );
             ui.painter().line_segment(
@@ -678,11 +687,9 @@ fn render_markdown_gui(ui: &mut egui::Ui, md: &str, clicked_wiki: &mut Option<St
             continue;
         }
 
-        // Headings H1–H5
+        // Headings H1–H5 (exact 12pt = 16px, zero extra sub-row padding!)
         if let Some((size, color, text)) = parse_heading(trimmed) {
-            ui.add_space(4.0);
             render_inline_flow(ui, text, size, color, true, clicked_wiki);
-            ui.add_space(4.0);
             i += 1;
             continue;
         }
@@ -709,8 +716,7 @@ fn render_markdown_gui(ui: &mut egui::Ui, md: &str, clicked_wiki: &mut Option<St
                 i += 1;
             }
             if !table_rows.is_empty() {
-                render_table_gui(ui, &table_rows, clicked_wiki);
-                ui.add_space(8.0);
+                render_table_gui(ui, &table_rows, row_h, clicked_wiki);
             }
             continue;
         }
@@ -728,8 +734,7 @@ fn render_markdown_gui(ui: &mut egui::Ui, md: &str, clicked_wiki: &mut Option<St
                 quote_lines.push(stripped);
                 i += 1;
             }
-            render_blockquote_or_callout(ui, &quote_lines, clicked_wiki);
-            ui.add_space(6.0);
+            render_blockquote_or_callout(ui, &quote_lines, row_h, clicked_wiki);
             continue;
         }
 
@@ -741,8 +746,9 @@ fn render_markdown_gui(ui: &mut egui::Ui, md: &str, clicked_wiki: &mut Option<St
             .or_else(|| trimmed.strip_prefix("- [x] ").map(|r| (true, r)))
             .or_else(|| trimmed.strip_prefix("- [X] ").map(|r| (true, r)))
         {
-            let indent = (indent_spaces / 2) as f32 * 18.0;
+            let indent = (indent_spaces / 2) as f32 * 20.0;
             ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
                 ui.add_space(indent);
                 let (box_glyph, box_col) = if checked {
                     ("☑ ", C_GREEN)
@@ -751,12 +757,13 @@ fn render_markdown_gui(ui: &mut egui::Ui, md: &str, clicked_wiki: &mut Option<St
                 };
                 ui.label(
                     RichText::new(box_glyph)
-                        .font(font_mono(13.5))
+                        .font(font_mono(TERM_SIZE))
                         .color(box_col),
                 );
                 ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     let col = if checked { C_DIM } else { C_TEXT };
-                    render_inline_flow(ui, rest, 13.5, col, false, clicked_wiki);
+                    render_inline_flow(ui, rest, TERM_SIZE, col, false, clicked_wiki);
                 });
             });
             i += 1;
@@ -765,16 +772,18 @@ fn render_markdown_gui(ui: &mut egui::Ui, md: &str, clicked_wiki: &mut Option<St
 
         // Ordered list (1. , 2. )
         if let Some((num_prefix, rest)) = parse_ordered_list_prefix(trimmed) {
-            let indent = (indent_spaces / 2) as f32 * 18.0;
+            let indent = (indent_spaces / 2) as f32 * 20.0;
             ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
                 ui.add_space(indent);
                 ui.label(
                     RichText::new(num_prefix)
-                        .font(font_bold(13.5))
+                        .font(font_bold(TERM_SIZE))
                         .color(C_BOLD),
                 );
                 ui.vertical(|ui| {
-                    render_inline_flow(ui, rest, 13.5, C_TEXT, false, clicked_wiki);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    render_inline_flow(ui, rest, TERM_SIZE, C_TEXT, false, clicked_wiki);
                 });
             });
             i += 1;
@@ -786,12 +795,14 @@ fn render_markdown_gui(ui: &mut egui::Ui, md: &str, clicked_wiki: &mut Option<St
             .strip_prefix("- ")
             .or_else(|| trimmed.strip_prefix("* "))
         {
-            let indent = (indent_spaces / 2) as f32 * 18.0;
+            let indent = (indent_spaces / 2) as f32 * 20.0;
             ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
                 ui.add_space(indent);
-                ui.label(RichText::new("• ").font(font_mono(13.5)).color(C_TEXT));
+                ui.label(RichText::new("• ").font(font_mono(TERM_SIZE)).color(C_TEXT));
                 ui.vertical(|ui| {
-                    render_inline_flow(ui, rest, 13.5, C_TEXT, false, clicked_wiki);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    render_inline_flow(ui, rest, TERM_SIZE, C_TEXT, false, clicked_wiki);
                 });
             });
             i += 1;
@@ -799,8 +810,7 @@ fn render_markdown_gui(ui: &mut egui::Ui, md: &str, clicked_wiki: &mut Option<St
         }
 
         // Regular paragraph
-        render_inline_flow(ui, trimmed, 13.5, C_TEXT, false, clicked_wiki);
-        ui.add_space(2.0);
+        render_inline_flow(ui, trimmed, TERM_SIZE, C_TEXT, false, clicked_wiki);
         i += 1;
     }
 }
@@ -861,6 +871,7 @@ fn callout_style(kind: &str) -> Option<(&'static str, Color32)> {
 fn render_blockquote_or_callout(
     ui: &mut egui::Ui,
     lines: &[String],
+    row_h: f32,
     clicked_wiki: &mut Option<String>,
 ) {
     if lines.is_empty() {
@@ -876,12 +887,13 @@ fn render_blockquote_or_callout(
     let resp = egui::Frame::new()
         .fill(BG_PURE)
         .inner_margin(Margin {
-            left: 14,
+            left: 16,
             right: 4,
-            top: 2,
-            bottom: 2,
+            top: 0,
+            bottom: 0,
         })
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             ui.set_min_width((ui.available_width() - 4.0).max(200.0));
             if let Some(lbl) = callout_label {
                 ui.label(
@@ -896,14 +908,13 @@ fn render_blockquote_or_callout(
             }
             for ql in &lines[start_idx..] {
                 if ql.is_empty() {
-                    ui.add_space(4.0);
+                    ui.add_space(row_h);
                 } else {
                     render_inline_flow(ui, ql, TERM_SIZE, C_TEXT, false, clicked_wiki);
                 }
             }
         });
 
-    // Crisp flat terminal vertical bar (│) — zero tinted box!
     let r = resp.response.rect;
     ui.painter().line_segment(
         [
@@ -914,7 +925,12 @@ fn render_blockquote_or_callout(
     );
 }
 
-fn render_table_gui(ui: &mut egui::Ui, rows: &[Vec<String>], clicked_wiki: &mut Option<String>) {
+fn render_table_gui(
+    ui: &mut egui::Ui,
+    rows: &[Vec<String>],
+    row_h: f32,
+    clicked_wiki: &mut Option<String>,
+) {
     let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
     if cols == 0 {
         return;
@@ -928,7 +944,6 @@ fn render_table_gui(ui: &mut egui::Ui, rows: &[Vec<String>], clicked_wiki: &mut 
         vec![total_w / cols as f32; cols]
     };
 
-    // Flat terminal table: zero outer rounded frame, crisp hairline dividers only!
     for (r_idx, row) in rows.iter().enumerate() {
         let is_header = r_idx == 0;
         ui.horizontal_top(|ui| {
@@ -936,6 +951,7 @@ fn render_table_gui(ui: &mut egui::Ui, rows: &[Vec<String>], clicked_wiki: &mut 
                 let cell = row.get(c).map(|s| s.as_str()).unwrap_or("");
                 let w = (col_widths[c] - 14.0).max(60.0);
                 ui.allocate_ui(Vec2::new(w, 0.0), |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     ui.set_max_width(w);
                     render_inline_flow(
                         ui,
@@ -952,10 +968,8 @@ fn render_table_gui(ui: &mut egui::Ui, rows: &[Vec<String>], clicked_wiki: &mut 
             }
         });
         if r_idx + 1 < rows.len() {
-            let (sep, _) = ui.allocate_exact_size(
-                Vec2::new(ui.available_width(), if is_header { 8.0 } else { 5.0 }),
-                Sense::hover(),
-            );
+            let (sep, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
             let stroke_col = if is_header {
                 C_BORDER
             } else {
@@ -972,8 +986,8 @@ fn render_table_gui(ui: &mut egui::Ui, rows: &[Vec<String>], clicked_wiki: &mut 
     }
 }
 
-/// Renders a `$$...$$` display math block with a real vector-drawn horizontal fraction bar!
-fn render_display_math_gui(ui: &mut egui::Ui, raw: &str) {
+/// Renders a `$$...$$` display math block snapped cleanly to integer `row_h` rows!
+fn render_display_math_gui(ui: &mut egui::Ui, raw: &str, row_h: f32) {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return;
@@ -983,10 +997,11 @@ fn render_display_math_gui(ui: &mut egui::Ui, raw: &str) {
         .inner_margin(Margin {
             left: 16,
             right: 4,
-            top: 4,
-            bottom: 4,
+            top: 0,
+            bottom: 0,
         })
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             ui.set_min_width((ui.available_width() - 4.0).max(200.0));
             if let Some((lhs, num, den, rhs)) = split_top_level_frac(trimmed) {
                 ui.horizontal(|ui| {
@@ -995,8 +1010,9 @@ fn render_display_math_gui(ui: &mut egui::Ui, raw: &str) {
                         ui.add_space(6.0);
                     }
                     ui.vertical(|ui| {
-                        let num_job = build_math_job(num.trim(), TERM_SIZE * 0.95, C_MATH, false);
-                        let den_job = build_math_job(den.trim(), TERM_SIZE * 0.95, C_MATH, false);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let num_job = build_math_job(num.trim(), TERM_SIZE, C_MATH, false);
+                        let den_job = build_math_job(den.trim(), TERM_SIZE, C_MATH, false);
                         let num_w = ui.fonts(|f| f.layout_job(num_job.clone()).size().x);
                         let den_w = ui.fonts(|f| f.layout_job(den_job.clone()).size().x);
                         let bar_w = num_w.max(den_w) + 12.0;
@@ -1006,7 +1022,7 @@ fn render_display_math_gui(ui: &mut egui::Ui, raw: &str) {
                             ui.label(num_job);
                         });
                         let (bar_rect, _) =
-                            ui.allocate_exact_size(Vec2::new(bar_w, 5.0), Sense::hover());
+                            ui.allocate_exact_size(Vec2::new(bar_w, row_h * 0.5), Sense::hover());
                         ui.painter().line_segment(
                             [
                                 Pos2::new(bar_rect.left(), bar_rect.center().y),

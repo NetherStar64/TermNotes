@@ -1,8 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use eframe::egui::{
-    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Pos2, Rect,
-    RichText, Sense, Stroke, TextFormat, Vec2,
+    self, Color32, FontData, FontDefinitions, FontFamily, FontId, Margin, Pos2, RichText, Sense,
+    Stroke, TextFormat, Vec2,
 };
 use std::{
     collections::HashSet,
@@ -11,10 +11,8 @@ use std::{
     process::Command,
 };
 
-// Exact pure-black Windows Terminal / Agy color palette
-const BG_PURE: Color32 = Color32::from_rgb(12, 12, 12);
-const BG_CODE: Color32 = Color32::from_rgb(19, 21, 26);
-const BG_INLINE_CODE: Color32 = Color32::from_rgb(24, 28, 38);
+// Exact pure-black Windows Terminal / Agy color palette (ZERO tinted boxes, ZERO pills)
+const BG_PURE: Color32 = Color32::BLACK;
 const BG_HIGHLIGHT: Color32 = Color32::from_rgb(76, 62, 24);
 const C_HEADING: Color32 = Color32::from_rgb(198, 120, 221);
 const C_H4: Color32 = Color32::from_rgb(166, 152, 232);
@@ -29,6 +27,10 @@ const C_AMBER: Color32 = Color32::from_rgb(235, 170, 75);
 const C_MATH: Color32 = Color32::from_rgb(229, 192, 123);
 const C_GREEN: Color32 = Color32::from_rgb(126, 204, 148);
 const C_ROSE: Color32 = Color32::from_rgb(232, 116, 132);
+
+/// Single uniform Windows Terminal monospace size everywhere (H1–H5, body, sidebar, code, tables).
+const TERM_SIZE: f32 = 14.0;
+const LINE_STEP_PX: f32 = 20.0;
 
 fn font_mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
@@ -45,84 +47,61 @@ fn font_bold_italic(size: f32) -> FontId {
 
 fn setup_terminal_fonts_and_theme(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    let mut load_font = |key: &str, paths: &[&str]| -> bool {
-        for p in paths {
-            if let Ok(bytes) = fs::read(p) {
-                fonts
-                    .font_data
-                    .insert(key.to_owned(), FontData::from_owned(bytes).into());
-                return true;
-            }
-        }
+
+    // Embed official Microsoft Cascadia Mono (exact Windows Terminal font!)
+    fonts.font_data.insert(
+        "term_reg".to_owned(),
+        FontData::from_static(include_bytes!("../assets/fonts/CascadiaMono-Regular.ttf")).into(),
+    );
+    fonts.font_data.insert(
+        "term_bold".to_owned(),
+        FontData::from_static(include_bytes!("../assets/fonts/CascadiaMono-Bold.ttf")).into(),
+    );
+    fonts.font_data.insert(
+        "term_ital".to_owned(),
+        FontData::from_static(include_bytes!("../assets/fonts/CascadiaMono-Italic.ttf")).into(),
+    );
+    fonts.font_data.insert(
+        "term_bi".to_owned(),
+        FontData::from_static(include_bytes!(
+            "../assets/fonts/CascadiaMono-BoldItalic.ttf"
+        ))
+        .into(),
+    );
+
+    let has_sym = if let Ok(bytes) = fs::read(r"C:\Windows\Fonts\seguisym.ttf") {
+        fonts
+            .font_data
+            .insert("term_sym".to_owned(), FontData::from_owned(bytes).into());
+        true
+    } else {
         false
     };
 
-    let has_reg = load_font(
-        "term_reg",
-        &[
-            r"C:\Windows\Fonts\CascadiaMono.ttf",
-            r"C:\Windows\Fonts\consola.ttf",
-        ],
-    );
-    let has_bold = load_font(
-        "term_bold",
-        &[
-            r"C:\Windows\Fonts\CascadiaMono-Bold.ttf",
-            r"C:\Windows\Fonts\consolab.ttf",
-        ],
-    );
-    let has_ital = load_font(
-        "term_ital",
-        &[
-            r"C:\Windows\Fonts\CascadiaMono-Italic.ttf",
-            r"C:\Windows\Fonts\consolai.ttf",
-        ],
-    );
-    let has_bi = load_font(
-        "term_bi",
-        &[
-            r"C:\Windows\Fonts\CascadiaMono-BoldItalic.ttf",
-            r"C:\Windows\Fonts\consolaz.ttf",
-        ],
-    );
-    let has_sym = load_font("term_sym", &[r"C:\Windows\Fonts\seguisym.ttf"]);
-
-    let install_chain = |fonts: &mut FontDefinitions, fam: FontFamily, primary: Option<&str>| {
+    let install_chain = |fonts: &mut FontDefinitions, fam: FontFamily, primary: &str| {
         let entry = fonts.families.entry(fam).or_default();
-        if let Some(p) = primary {
-            entry.insert(0, p.to_owned());
-        } else if has_reg {
-            entry.insert(0, "term_reg".to_owned());
-        }
+        entry.insert(0, primary.to_owned());
         if has_sym {
             entry.push("term_sym".to_owned());
         }
     };
 
-    install_chain(
-        &mut fonts,
-        FontFamily::Monospace,
-        if has_reg { Some("term_reg") } else { None },
-    );
-    install_chain(
-        &mut fonts,
-        FontFamily::Proportional,
-        if has_reg { Some("term_reg") } else { None },
-    );
+    install_chain(&mut fonts, FontFamily::Monospace, "term_reg");
+    install_chain(&mut fonts, FontFamily::Proportional, "term_reg");
     install_chain(
         &mut fonts,
         FontFamily::Name("mono_bold".into()),
-        if has_bold { Some("term_bold") } else { None },
+        "term_bold",
     );
     install_chain(
         &mut fonts,
         FontFamily::Name("mono_italic".into()),
-        if has_ital { Some("term_ital") } else { None },
+        "term_ital",
     );
     install_chain(
         &mut fonts,
         FontFamily::Name("mono_bold_italic".into()),
-        if has_bi { Some("term_bi") } else { None },
+        "term_bi",
     );
 
     ctx.set_fonts(fonts);
@@ -130,13 +109,13 @@ fn setup_terminal_fonts_and_theme(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG_PURE;
     visuals.window_fill = BG_PURE;
-    visuals.extreme_bg_color = BG_CODE;
-    visuals.faint_bg_color = BG_CODE;
+    visuals.extreme_bg_color = BG_PURE;
+    visuals.faint_bg_color = BG_PURE;
     visuals.override_text_color = Some(C_TEXT);
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, C_BORDER);
     visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(26, 26, 32);
-    visuals.widgets.active.bg_fill = Color32::from_rgb(34, 30, 42);
+    visuals.widgets.hovered.bg_fill = Color32::TRANSPARENT;
+    visuals.widgets.active.bg_fill = Color32::TRANSPARENT;
     visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(198, 120, 221, 70);
     ctx.set_visuals(visuals);
 }
@@ -169,6 +148,9 @@ struct TermNotesGuiApp {
     collapsed_folders: HashSet<PathBuf>,
     tree_rows: Vec<TreeRow>,
     active_note_idx: Option<usize>,
+    /// Exact integer terminal line scroll offset (zero smooth pixel inertia!).
+    scroll_lines: i32,
+    max_scroll_lines: i32,
     show_sidebar: bool,
     status_msg: Option<String>,
     pending_wikilink: Option<String>,
@@ -190,6 +172,8 @@ impl TermNotesGuiApp {
             collapsed_folders: HashSet::new(),
             tree_rows: Vec::new(),
             active_note_idx: None,
+            scroll_lines: 0,
+            max_scroll_lines: 0,
             show_sidebar: true,
             status_msg: None,
             pending_wikilink: None,
@@ -294,6 +278,7 @@ impl TermNotesGuiApp {
                     .map(|i| (i + 1) % self.notes.len())
                     .unwrap_or(0),
             );
+            self.scroll_lines = 0;
         }
     }
 
@@ -303,6 +288,7 @@ impl TermNotesGuiApp {
                 Some(0) | None => self.notes.len() - 1,
                 Some(i) => i - 1,
             });
+            self.scroll_lines = 0;
         }
     }
 
@@ -314,6 +300,7 @@ impl TermNotesGuiApp {
                 || n.stem.to_lowercase().contains(&needle)
         }) {
             self.active_note_idx = Some(idx);
+            self.scroll_lines = 0;
             self.status_msg = Some(format!("Opened [[{target}]]"));
         } else {
             self.status_msg = Some(format!("Note not found: [[{target}]]"));
@@ -360,7 +347,7 @@ impl eframe::App for TermNotesGuiApp {
             }
         }
 
-        // Keyboard shortcuts matching TermNotes TUI
+        // Keyboard & discrete line-snapped scroll shortcuts (exact Windows Terminal feel!)
         ctx.input(|i| {
             if i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Q) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -386,6 +373,28 @@ impl eframe::App for TermNotesGuiApp {
                     self.status_msg = Some("Opened in external editor".into());
                 }
             }
+            if i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::J) {
+                self.scroll_lines = (self.scroll_lines + 1).min(self.max_scroll_lines);
+            }
+            if i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::K) {
+                self.scroll_lines = (self.scroll_lines - 1).max(0);
+            }
+            if i.key_pressed(egui::Key::PageDown) || i.key_pressed(egui::Key::Space) {
+                self.scroll_lines = (self.scroll_lines + 12).min(self.max_scroll_lines);
+            }
+            if i.key_pressed(egui::Key::PageUp) {
+                self.scroll_lines = (self.scroll_lines - 12).max(0);
+            }
+            if i.key_pressed(egui::Key::Home) || i.key_pressed(egui::Key::G) {
+                self.scroll_lines = 0;
+            }
+            // Discrete 3-line mouse-wheel snapping (no floaty smooth pixel inertia!)
+            let wheel_y = i.raw_scroll_delta.y;
+            if wheel_y.abs() > 0.5 {
+                let delta_lines = if wheel_y > 0.0 { -3 } else { 3 };
+                self.scroll_lines =
+                    (self.scroll_lines + delta_lines).clamp(0, self.max_scroll_lines);
+            }
         });
 
         // Bottom 1-line TUI Footer
@@ -401,14 +410,14 @@ impl eframe::App for TermNotesGuiApp {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(
-                            "scroll: wheel · [ / ] note · b sidebar · e edit · r reload · q quit",
+                            "↑/↓ scroll · [ / ] note · b sidebar · e edit · r reload · q quit",
                         )
-                        .font(font_mono(11.5))
+                        .font(font_mono(12.5))
                         .color(C_DIM),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let badge = self.status_msg.as_deref().unwrap_or("TermNotes · vault");
-                        ui.label(RichText::new(badge).font(font_mono(11.5)).color(C_AMBER));
+                        ui.label(RichText::new(badge).font(font_mono(12.5)).color(C_AMBER));
                     });
                 });
             });
@@ -511,27 +520,34 @@ impl eframe::App for TermNotesGuiApp {
             }
             if let Some(idx) = select_note {
                 self.active_note_idx = Some(idx);
+                self.scroll_lines = 0;
             }
         }
 
-        // Main Reader Pane
+        // Main Reader Pane (discrete line-snapped terminal scrolling!)
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(BG_PURE)
-                    .inner_margin(Margin::symmetric(26, 16)),
+                    .inner_margin(Margin::symmetric(24, 14)),
             )
             .show(ctx, |ui| {
                 if let Some(note) = self.current_note().cloned() {
                     let mut clicked_wiki: Option<String> = None;
-                    egui::ScrollArea::vertical()
+                    let view_h = ui.available_height();
+                    let out = egui::ScrollArea::vertical()
                         .id_salt(&note.path)
+                        .enable_scrolling(false)
+                        .vertical_scroll_offset(self.scroll_lines as f32 * LINE_STEP_PX)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             ui.set_max_width((ui.available_width() - 12.0).max(320.0));
                             render_markdown_gui(ui, &note.content, &mut clicked_wiki);
-                            ui.add_space(28.0);
+                            ui.add_space(40.0);
                         });
+                    let overflow_px = (out.content_size.y - view_h).max(0.0);
+                    self.max_scroll_lines = (overflow_px / LINE_STEP_PX).ceil() as i32;
+                    self.scroll_lines = self.scroll_lines.clamp(0, self.max_scroll_lines);
                     if let Some(w) = clicked_wiki {
                         self.pending_wikilink = Some(w);
                     }
@@ -541,7 +557,7 @@ impl eframe::App for TermNotesGuiApp {
                             "No .md files found in {}",
                             self.notes_dir.display()
                         ))
-                        .font(font_mono(13.5))
+                        .font(font_mono(TERM_SIZE))
                         .color(C_DIM),
                     );
                 }
@@ -594,7 +610,7 @@ fn render_markdown_gui(ui: &mut egui::Ui, md: &str, clicked_wiki: &mut Option<St
             continue;
         }
 
-        // Fenced code block: ```lang ... ```
+        // Fenced code block: flat terminal style (╭─ lang + │ code, zero rounded box!)
         if let Some(fence_rest) = trimmed.strip_prefix("```") {
             let lang = fence_rest.trim();
             i += 1;
@@ -607,23 +623,40 @@ fn render_markdown_gui(ui: &mut egui::Ui, md: &str, clicked_wiki: &mut Option<St
                 code_lines.push(raw_lines[i]);
                 i += 1;
             }
-            egui::Frame::new()
-                .fill(BG_CODE)
-                .stroke(Stroke::new(1.0_f32, C_BORDER))
-                .corner_radius(CornerRadius::same(4))
-                .inner_margin(Margin::symmetric(12, 8))
+            if !lang.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.label(
+                        RichText::new("╭─ ")
+                            .font(font_mono(TERM_SIZE))
+                            .color(C_BORDER),
+                    );
+                    ui.label(RichText::new(lang).font(font_mono(TERM_SIZE)).color(C_DIM));
+                });
+            }
+            let resp = egui::Frame::new()
+                .fill(BG_PURE)
+                .inner_margin(Margin {
+                    left: 14,
+                    right: 4,
+                    top: 2,
+                    bottom: 2,
+                })
                 .show(ui, |ui| {
-                    ui.set_min_width((ui.available_width() - 4.0).max(200.0));
-                    if !lang.is_empty() {
-                        ui.label(RichText::new(lang).font(font_mono(11.0)).color(C_DIM));
-                        ui.add_space(3.0);
-                    }
                     ui.label(
                         RichText::new(code_lines.join("\n"))
-                            .font(font_mono(13.0))
+                            .font(font_mono(TERM_SIZE))
                             .color(C_CODE_TEXT),
                     );
                 });
+            let r = resp.response.rect;
+            ui.painter().line_segment(
+                [
+                    Pos2::new(r.left() + 4.0, r.top()),
+                    Pos2::new(r.left() + 4.0, r.bottom()),
+                ],
+                Stroke::new(1.5_f32, C_BORDER),
+            );
             ui.add_space(6.0);
             continue;
         }
@@ -797,16 +830,18 @@ fn collect_until_dollars(raw_lines: &[&str], i: &mut usize, math_body: &mut Stri
 }
 
 fn parse_heading(trimmed: &str) -> Option<(f32, Color32, &str)> {
-    if let Some(h) = trimmed.strip_prefix("# ") {
-        Some((18.5, C_HEADING, h))
-    } else if let Some(h) = trimmed.strip_prefix("## ") {
-        Some((16.5, C_HEADING, h))
-    } else if let Some(h) = trimmed.strip_prefix("### ") {
-        Some((15.0, C_HEADING, h))
-    } else if let Some(h) = trimmed.strip_prefix("#### ") {
-        Some((14.0, C_H4, h))
-    } else if let Some(h) = trimmed.strip_prefix("##### ") {
-        Some((13.5, C_H4, h))
+    // Pure terminal feel: single uniform monospace size everywhere, differentiated by color & bold!
+    if let Some(h) = trimmed
+        .strip_prefix("### ")
+        .or_else(|| trimmed.strip_prefix("## "))
+        .or_else(|| trimmed.strip_prefix("# "))
+    {
+        Some((TERM_SIZE, C_HEADING, h))
+    } else if let Some(h) = trimmed
+        .strip_prefix("##### ")
+        .or_else(|| trimmed.strip_prefix("#### "))
+    {
+        Some((TERM_SIZE, C_H4, h))
     } else {
         None
     }
@@ -838,40 +873,44 @@ fn render_blockquote_or_callout(
         (None, C_HEADING, 0usize)
     };
 
-    let bg = Color32::from_rgba_unmultiplied(bar_color.r(), bar_color.g(), bar_color.b(), 14);
     let resp = egui::Frame::new()
-        .fill(bg)
+        .fill(BG_PURE)
         .inner_margin(Margin {
             left: 14,
-            right: 12,
-            top: 7,
-            bottom: 7,
+            right: 4,
+            top: 2,
+            bottom: 2,
         })
-        .corner_radius(CornerRadius::same(3))
         .show(ui, |ui| {
             ui.set_min_width((ui.available_width() - 4.0).max(200.0));
             if let Some(lbl) = callout_label {
-                ui.label(RichText::new(lbl).font(font_bold(12.5)).color(bar_color));
+                ui.label(
+                    RichText::new(lbl)
+                        .font(font_bold(TERM_SIZE))
+                        .color(bar_color),
+                );
                 let rest = lines[0][first_tok.len()..].trim();
                 if !rest.is_empty() {
-                    render_inline_flow(ui, rest, 13.0, C_TEXT, false, clicked_wiki);
+                    render_inline_flow(ui, rest, TERM_SIZE, C_TEXT, false, clicked_wiki);
                 }
             }
             for ql in &lines[start_idx..] {
                 if ql.is_empty() {
                     ui.add_space(4.0);
                 } else {
-                    render_inline_flow(ui, ql, 13.0, C_TEXT, false, clicked_wiki);
+                    render_inline_flow(ui, ql, TERM_SIZE, C_TEXT, false, clicked_wiki);
                 }
             }
         });
 
-    // Draw crisp 3px left accent bar
+    // Crisp flat terminal vertical bar (│) — zero tinted box!
     let r = resp.response.rect;
-    ui.painter().rect_filled(
-        Rect::from_min_max(r.left_top(), Pos2::new(r.left() + 3.0, r.bottom())),
-        CornerRadius::same(1),
-        bar_color,
+    ui.painter().line_segment(
+        [
+            Pos2::new(r.left() + 4.0, r.top()),
+            Pos2::new(r.left() + 4.0, r.bottom()),
+        ],
+        Stroke::new(2.0_f32, bar_color),
     );
 }
 
@@ -889,54 +928,48 @@ fn render_table_gui(ui: &mut egui::Ui, rows: &[Vec<String>], clicked_wiki: &mut 
         vec![total_w / cols as f32; cols]
     };
 
-    egui::Frame::new()
-        .fill(BG_PURE)
-        .stroke(Stroke::new(1.0_f32, C_BORDER))
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(Margin::same(8))
-        .show(ui, |ui| {
-            for (r_idx, row) in rows.iter().enumerate() {
-                let is_header = r_idx == 0;
-                ui.horizontal_top(|ui| {
-                    for c in 0..cols {
-                        let cell = row.get(c).map(|s| s.as_str()).unwrap_or("");
-                        let w = (col_widths[c] - 14.0).max(60.0);
-                        ui.allocate_ui(Vec2::new(w, 0.0), |ui| {
-                            ui.set_max_width(w);
-                            render_inline_flow(
-                                ui,
-                                cell,
-                                12.8,
-                                if is_header { C_HEADING } else { C_TEXT },
-                                is_header,
-                                clicked_wiki,
-                            );
-                        });
-                        if c + 1 < cols {
-                            ui.add_space(6.0);
-                        }
-                    }
+    // Flat terminal table: zero outer rounded frame, crisp hairline dividers only!
+    for (r_idx, row) in rows.iter().enumerate() {
+        let is_header = r_idx == 0;
+        ui.horizontal_top(|ui| {
+            for c in 0..cols {
+                let cell = row.get(c).map(|s| s.as_str()).unwrap_or("");
+                let w = (col_widths[c] - 14.0).max(60.0);
+                ui.allocate_ui(Vec2::new(w, 0.0), |ui| {
+                    ui.set_max_width(w);
+                    render_inline_flow(
+                        ui,
+                        cell,
+                        TERM_SIZE,
+                        if is_header { C_HEADING } else { C_TEXT },
+                        is_header,
+                        clicked_wiki,
+                    );
                 });
-                if r_idx + 1 < rows.len() {
-                    let (sep, _) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), if is_header { 8.0 } else { 5.0 }),
-                        Sense::hover(),
-                    );
-                    let stroke_col = if is_header {
-                        C_BORDER
-                    } else {
-                        Color32::from_rgb(32, 34, 40)
-                    };
-                    ui.painter().line_segment(
-                        [
-                            Pos2::new(sep.left(), sep.center().y),
-                            Pos2::new(sep.right(), sep.center().y),
-                        ],
-                        Stroke::new(1.0_f32, stroke_col),
-                    );
+                if c + 1 < cols {
+                    ui.add_space(8.0);
                 }
             }
         });
+        if r_idx + 1 < rows.len() {
+            let (sep, _) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), if is_header { 8.0 } else { 5.0 }),
+                Sense::hover(),
+            );
+            let stroke_col = if is_header {
+                C_BORDER
+            } else {
+                Color32::from_rgb(28, 30, 36)
+            };
+            ui.painter().line_segment(
+                [
+                    Pos2::new(sep.left(), sep.center().y),
+                    Pos2::new(sep.right(), sep.center().y),
+                ],
+                Stroke::new(1.0_f32, stroke_col),
+            );
+        }
+    }
 }
 
 /// Renders a `$$...$$` display math block with a real vector-drawn horizontal fraction bar!
@@ -946,20 +979,24 @@ fn render_display_math_gui(ui: &mut egui::Ui, raw: &str) {
         return;
     }
     let resp = egui::Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(229, 192, 123, 12))
-        .inner_margin(Margin::symmetric(16, 10))
-        .corner_radius(CornerRadius::same(4))
+        .fill(BG_PURE)
+        .inner_margin(Margin {
+            left: 16,
+            right: 4,
+            top: 4,
+            bottom: 4,
+        })
         .show(ui, |ui| {
             ui.set_min_width((ui.available_width() - 4.0).max(200.0));
             if let Some((lhs, num, den, rhs)) = split_top_level_frac(trimmed) {
                 ui.horizontal(|ui| {
                     if !lhs.trim().is_empty() {
-                        ui.label(build_math_job(lhs.trim(), 14.5, C_MATH, false));
+                        ui.label(build_math_job(lhs.trim(), TERM_SIZE, C_MATH, false));
                         ui.add_space(6.0);
                     }
                     ui.vertical(|ui| {
-                        let num_job = build_math_job(num.trim(), 13.5, C_MATH, false);
-                        let den_job = build_math_job(den.trim(), 13.5, C_MATH, false);
+                        let num_job = build_math_job(num.trim(), TERM_SIZE * 0.95, C_MATH, false);
+                        let den_job = build_math_job(den.trim(), TERM_SIZE * 0.95, C_MATH, false);
                         let num_w = ui.fonts(|f| f.layout_job(num_job.clone()).size().x);
                         let den_w = ui.fonts(|f| f.layout_job(den_job.clone()).size().x);
                         let bar_w = num_w.max(den_w) + 12.0;
@@ -984,19 +1021,21 @@ fn render_display_math_gui(ui: &mut egui::Ui, raw: &str) {
                     });
                     if !rhs.trim().is_empty() {
                         ui.add_space(6.0);
-                        ui.label(build_math_job(rhs.trim(), 14.5, C_MATH, false));
+                        ui.label(build_math_job(rhs.trim(), TERM_SIZE, C_MATH, false));
                     }
                 });
             } else {
-                ui.label(build_math_job(trimmed, 14.5, C_MATH, false));
+                ui.label(build_math_job(trimmed, TERM_SIZE, C_MATH, false));
             }
         });
 
     let r = resp.response.rect;
-    ui.painter().rect_filled(
-        Rect::from_min_max(r.left_top(), Pos2::new(r.left() + 3.0, r.bottom())),
-        CornerRadius::same(1),
-        C_MATH,
+    ui.painter().line_segment(
+        [
+            Pos2::new(r.left() + 4.0, r.top()),
+            Pos2::new(r.left() + 4.0, r.bottom()),
+        ],
+        Stroke::new(2.0_f32, C_MATH),
     );
 }
 
@@ -1174,8 +1213,8 @@ fn append_inline_to_job(
                     buf.clear();
                 }
                 let code: String = chars[i + 1..i + 1 + end].iter().collect();
-                let mut fmt = make_text_format(size, C_CODE, bold, false);
-                fmt.background = BG_INLINE_CODE;
+                // Pure flat terminal inline code: sky-blue text on pure black (no pill background!)
+                let fmt = make_text_format(size, C_CODE, bold, false);
                 job.append(&code, 0.0, fmt);
                 i += end + 2;
                 continue;
@@ -1284,8 +1323,7 @@ fn append_inline_to_job(
                 i += 1;
             }
             let tag: String = chars[start..i].iter().collect();
-            let mut fmt = make_text_format(size, C_GREEN, false, false);
-            fmt.background = Color32::from_rgba_unmultiplied(126, 204, 148, 24);
+            let fmt = make_text_format(size, C_GREEN, false, false);
             job.append(&tag, 0.0, fmt);
             continue;
         }

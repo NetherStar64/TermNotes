@@ -438,20 +438,25 @@ impl eframe::App for TermNotesGuiApp {
             }
         }
 
+        // Prevent egui's built-in Tab/Enter widget focus ring from desyncing our TUI sidebar cursor!
+        if let Some(focused_id) = ctx.memory(|m| m.focused()) {
+            ctx.memory_mut(|m| m.surrender_focus(focused_id));
+        }
+
         // Keyboard & discrete line-snapped scroll shortcuts (exact Windows Terminal feel!)
         let mut should_quit = false;
-        ctx.input(|i| {
-            if i.key_pressed(egui::Key::Q) {
+        ctx.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::Q) {
                 should_quit = true;
             }
-            if i.key_pressed(egui::Key::Escape) {
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
                 if self.focus_sidebar {
                     self.focus_sidebar = false;
                 } else {
                     should_quit = true;
                 }
             }
-            if i.key_pressed(egui::Key::Tab) {
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::Tab) {
                 if !self.show_sidebar {
                     self.show_sidebar = true;
                     self.focus_sidebar = true;
@@ -462,7 +467,7 @@ impl eframe::App for TermNotesGuiApp {
                     self.sync_sidebar_cursor_to_active();
                 }
             }
-            if i.key_pressed(egui::Key::B) {
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::B) {
                 self.show_sidebar = !self.show_sidebar;
                 if !self.show_sidebar {
                     self.focus_sidebar = false;
@@ -474,12 +479,12 @@ impl eframe::App for TermNotesGuiApp {
             if i.key_pressed(egui::Key::CloseBracket) {
                 self.next_note();
             }
-            if i.key_pressed(egui::Key::R) {
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::R) {
                 self.reload_notes();
                 self.sync_sidebar_cursor_to_active();
                 self.status_msg = Some("Reloaded vault".into());
             }
-            if i.key_pressed(egui::Key::E) {
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::E) {
                 if let Some(note) = self.current_note() {
                     let _ = Command::new("cmd")
                         .args(["/C", "start", "", &note.path.to_string_lossy()])
@@ -489,35 +494,53 @@ impl eframe::App for TermNotesGuiApp {
             }
 
             if self.focus_sidebar && self.show_sidebar {
-                if i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::J) {
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::J)
+                {
                     self.move_sidebar_cursor(1);
                 }
-                if i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::K) {
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::K)
+                {
                     self.move_sidebar_cursor(-1);
                 }
-                if i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space) {
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+                {
                     self.activate_sidebar_row(None);
                 }
-                if i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::L) {
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::L)
+                {
                     self.activate_sidebar_row(Some(false));
                 }
-                if i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::H) {
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::H)
+                {
                     self.activate_sidebar_row(Some(true));
                 }
             } else {
-                if i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::J) {
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::J)
+                {
                     self.scroll_lines = (self.scroll_lines + 1).min(self.max_scroll_lines);
                 }
-                if i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::K) {
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::K)
+                {
                     self.scroll_lines = (self.scroll_lines - 1).max(0);
                 }
-                if i.key_pressed(egui::Key::PageDown) || i.key_pressed(egui::Key::Space) {
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::PageDown)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+                {
                     self.scroll_lines = (self.scroll_lines + 12).min(self.max_scroll_lines);
                 }
-                if i.key_pressed(egui::Key::PageUp) {
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::PageUp) {
                     self.scroll_lines = (self.scroll_lines - 12).max(0);
                 }
-                if i.key_pressed(egui::Key::Home) || i.key_pressed(egui::Key::G) {
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::Home)
+                    || i.consume_key(egui::Modifiers::NONE, egui::Key::G)
+                {
                     self.scroll_lines = 0;
                 }
             }

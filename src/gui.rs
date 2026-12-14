@@ -28,8 +28,10 @@ const C_MATH: Color32 = Color32::from_rgb(229, 192, 123);
 const C_GREEN: Color32 = Color32::from_rgb(126, 204, 148);
 const C_ROSE: Color32 = Color32::from_rgb(232, 116, 132);
 
-/// Exact Windows Terminal 12 pt (`12 * 96 / 72 = 16.0` logical px) uniform monospace size.
-const TERM_SIZE: f32 = 16.0;
+/// Exact Windows Terminal default 12 pt (`12 * 96 / 72 = 16.0` logical px).
+const DEFAULT_FONT_PT: f32 = 12.0;
+const MIN_FONT_PT: f32 = 8.0;
+const MAX_FONT_PT: f32 = 28.0;
 
 fn font_mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
@@ -153,7 +155,12 @@ struct TermNotesGuiApp {
     max_scroll_lines: i32,
     /// Accumulates raw wheel/trackpad delta until a full discrete detent fires (±3 lines).
     wheel_accum: f32,
+    /// Current terminal font size in points (default 12 pt = 16.0 logical px; Ctrl+ / Ctrl- / Ctrl+0).
+    font_pt: f32,
     show_sidebar: bool,
+    /// When true, ↑/↓/j/k/Enter/←/→ navigate the Vault sidebar tree instead of scrolling the reader.
+    focus_sidebar: bool,
+    sidebar_cursor: usize,
     status_msg: Option<String>,
     /// Tracks toggled state for Obsidian foldable callouts (`> [!success]-` / `> [!info]+`).
     callout_open: std::collections::HashMap<usize, bool>,
@@ -179,7 +186,10 @@ impl TermNotesGuiApp {
             scroll_lines: 0,
             max_scroll_lines: 0,
             wheel_accum: 0.0,
+            font_pt: DEFAULT_FONT_PT,
             show_sidebar: true,
+            focus_sidebar: false,
+            sidebar_cursor: 0,
             status_msg: None,
             callout_open: std::collections::HashMap::new(),
             pending_wikilink: None,
@@ -277,6 +287,75 @@ impl TermNotesGuiApp {
         self.active_note_idx.and_then(|i| self.notes.get(i))
     }
 
+    fn sync_sidebar_cursor_to_active(&mut self) {
+        if let Some(active) = self.active_note_idx {
+            if let Some(pos) = self
+                .tree_rows
+                .iter()
+                .position(|r| matches!(r, TreeRow::Note { note_idx, .. } if *note_idx == active))
+            {
+                self.sidebar_cursor = pos;
+            }
+        }
+        if !self.tree_rows.is_empty() {
+            self.sidebar_cursor = self.sidebar_cursor.min(self.tree_rows.len() - 1);
+        } else {
+            self.sidebar_cursor = 0;
+        }
+    }
+
+    fn move_sidebar_cursor(&mut self, delta: isize) {
+        if self.tree_rows.is_empty() {
+            return;
+        }
+        let len = self.tree_rows.len() as isize;
+        let next = (self.sidebar_cursor as isize + delta).rem_euclid(len) as usize;
+        self.sidebar_cursor = next;
+        if let Some(TreeRow::Note { note_idx, .. }) = self.tree_rows.get(next) {
+            if self.active_note_idx != Some(*note_idx) {
+                self.active_note_idx = Some(*note_idx);
+                self.scroll_lines = 0;
+                self.callout_open.clear();
+            }
+        }
+    }
+
+    fn activate_sidebar_row(&mut self, collapse_only: Option<bool>) {
+        let Some(row) = self.tree_rows.get(self.sidebar_cursor).cloned() else {
+            return;
+        };
+        match row {
+            TreeRow::Folder {
+                rel_path, expanded, ..
+            } => {
+                let want_expanded = match collapse_only {
+                    Some(true) => false,
+                    Some(false) => true,
+                    None => !expanded,
+                };
+                if want_expanded {
+                    self.collapsed_folders.remove(&rel_path);
+                } else {
+                    self.collapsed_folders.insert(rel_path.clone());
+                }
+                self.reload_notes();
+                if let Some(pos) = self.tree_rows.iter().position(
+                    |r| matches!(r, TreeRow::Folder { rel_path: p, .. } if *p == rel_path),
+                ) {
+                    self.sidebar_cursor = pos;
+                }
+            }
+            TreeRow::Note { note_idx, .. } => {
+                if collapse_only.is_none() {
+                    self.active_note_idx = Some(note_idx);
+                    self.scroll_lines = 0;
+                    self.callout_open.clear();
+                    self.focus_sidebar = false;
+                }
+            }
+        }
+    }
+
     fn next_note(&mut self) {
         if !self.notes.is_empty() {
             self.active_note_idx = Some(
@@ -286,6 +365,7 @@ impl TermNotesGuiApp {
             );
             self.scroll_lines = 0;
             self.callout_open.clear();
+            self.sync_sidebar_cursor_to_active();
         }
     }
 
@@ -297,6 +377,7 @@ impl TermNotesGuiApp {
             });
             self.scroll_lines = 0;
             self.callout_open.clear();
+            self.sync_sidebar_cursor_to_active();
         }
     }
 
@@ -310,6 +391,7 @@ impl TermNotesGuiApp {
             self.active_note_idx = Some(idx);
             self.scroll_lines = 0;
             self.callout_open.clear();
+            self.sync_sidebar_cursor_to_active();
             self.status_msg = Some(format!("Opened [[{target}]]"));
         } else {
             self.status_msg = Some(format!("Note not found: [[{target}]]"));
@@ -357,12 +439,34 @@ impl eframe::App for TermNotesGuiApp {
         }
 
         // Keyboard & discrete line-snapped scroll shortcuts (exact Windows Terminal feel!)
+        let mut should_quit = false;
         ctx.input(|i| {
-            if i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Q) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            if i.key_pressed(egui::Key::Q) {
+                should_quit = true;
+            }
+            if i.key_pressed(egui::Key::Escape) {
+                if self.focus_sidebar {
+                    self.focus_sidebar = false;
+                } else {
+                    should_quit = true;
+                }
+            }
+            if i.key_pressed(egui::Key::Tab) {
+                if !self.show_sidebar {
+                    self.show_sidebar = true;
+                    self.focus_sidebar = true;
+                } else {
+                    self.focus_sidebar = !self.focus_sidebar;
+                }
+                if self.focus_sidebar {
+                    self.sync_sidebar_cursor_to_active();
+                }
             }
             if i.key_pressed(egui::Key::B) {
                 self.show_sidebar = !self.show_sidebar;
+                if !self.show_sidebar {
+                    self.focus_sidebar = false;
+                }
             }
             if i.key_pressed(egui::Key::OpenBracket) {
                 self.prev_note();
@@ -372,6 +476,7 @@ impl eframe::App for TermNotesGuiApp {
             }
             if i.key_pressed(egui::Key::R) {
                 self.reload_notes();
+                self.sync_sidebar_cursor_to_active();
                 self.status_msg = Some("Reloaded vault".into());
             }
             if i.key_pressed(egui::Key::E) {
@@ -382,44 +487,99 @@ impl eframe::App for TermNotesGuiApp {
                     self.status_msg = Some("Opened in external editor".into());
                 }
             }
-            if i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::J) {
-                self.scroll_lines = (self.scroll_lines + 1).min(self.max_scroll_lines);
+
+            if self.focus_sidebar && self.show_sidebar {
+                if i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::J) {
+                    self.move_sidebar_cursor(1);
+                }
+                if i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::K) {
+                    self.move_sidebar_cursor(-1);
+                }
+                if i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space) {
+                    self.activate_sidebar_row(None);
+                }
+                if i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::L) {
+                    self.activate_sidebar_row(Some(false));
+                }
+                if i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::H) {
+                    self.activate_sidebar_row(Some(true));
+                }
+            } else {
+                if i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::J) {
+                    self.scroll_lines = (self.scroll_lines + 1).min(self.max_scroll_lines);
+                }
+                if i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::K) {
+                    self.scroll_lines = (self.scroll_lines - 1).max(0);
+                }
+                if i.key_pressed(egui::Key::PageDown) || i.key_pressed(egui::Key::Space) {
+                    self.scroll_lines = (self.scroll_lines + 12).min(self.max_scroll_lines);
+                }
+                if i.key_pressed(egui::Key::PageUp) {
+                    self.scroll_lines = (self.scroll_lines - 12).max(0);
+                }
+                if i.key_pressed(egui::Key::Home) || i.key_pressed(egui::Key::G) {
+                    self.scroll_lines = 0;
+                }
             }
-            if i.key_pressed(egui::Key::ArrowUp) || i.key_pressed(egui::Key::K) {
-                self.scroll_lines = (self.scroll_lines - 1).max(0);
+            // Font size zoom hotkeys (Windows Terminal style: Ctrl+ / Ctrl= / Ctrl- / Ctrl+0)
+            if i.modifiers.ctrl || i.modifiers.command {
+                if i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals) {
+                    self.font_pt = (self.font_pt + 1.0).min(MAX_FONT_PT);
+                    self.status_msg = Some(format!("Font: {} pt", self.font_pt as i32));
+                }
+                if i.key_pressed(egui::Key::Minus) {
+                    self.font_pt = (self.font_pt - 1.0).max(MIN_FONT_PT);
+                    self.status_msg = Some(format!("Font: {} pt", self.font_pt as i32));
+                }
+                if i.key_pressed(egui::Key::Num0) {
+                    self.font_pt = DEFAULT_FONT_PT;
+                    self.status_msg = Some(format!("Font: {} pt", self.font_pt as i32));
+                }
             }
-            if i.key_pressed(egui::Key::PageDown) || i.key_pressed(egui::Key::Space) {
-                self.scroll_lines = (self.scroll_lines + 12).min(self.max_scroll_lines);
-            }
-            if i.key_pressed(egui::Key::PageUp) {
-                self.scroll_lines = (self.scroll_lines - 12).max(0);
-            }
-            if i.key_pressed(egui::Key::Home) || i.key_pressed(egui::Key::G) {
-                self.scroll_lines = 0;
-            }
-            // Discrete terminal-detent scrolling: accumulate raw scroll delta and snap ONLY
-            // in crisp 3-line jumps per full detent (zero smooth GUI gliding!)
+            // Discrete terminal-detent scrolling (or Ctrl+Wheel zoom!): accumulate raw scroll delta
+            // and snap ONLY in crisp 3-line jumps per full detent (zero smooth GUI gliding!)
             let wheel_y = i.raw_scroll_delta.y;
             if wheel_y.abs() > 0.0 {
-                self.wheel_accum += wheel_y;
-                const DETENT: f32 = 42.0;
-                while self.wheel_accum >= DETENT {
-                    self.scroll_lines = (self.scroll_lines - 3).clamp(0, self.max_scroll_lines);
-                    self.wheel_accum -= DETENT;
-                }
-                while self.wheel_accum <= -DETENT {
-                    self.scroll_lines = (self.scroll_lines + 3).clamp(0, self.max_scroll_lines);
-                    self.wheel_accum += DETENT;
+                if i.modifiers.ctrl || i.modifiers.command {
+                    self.wheel_accum += wheel_y;
+                    const ZOOM_DETENT: f32 = 42.0;
+                    while self.wheel_accum >= ZOOM_DETENT {
+                        self.font_pt = (self.font_pt + 1.0).min(MAX_FONT_PT);
+                        self.status_msg = Some(format!("Font: {} pt", self.font_pt as i32));
+                        self.wheel_accum -= ZOOM_DETENT;
+                    }
+                    while self.wheel_accum <= -ZOOM_DETENT {
+                        self.font_pt = (self.font_pt - 1.0).max(MIN_FONT_PT);
+                        self.status_msg = Some(format!("Font: {} pt", self.font_pt as i32));
+                        self.wheel_accum += ZOOM_DETENT;
+                    }
+                } else {
+                    self.wheel_accum += wheel_y;
+                    const DETENT: f32 = 42.0;
+                    while self.wheel_accum >= DETENT {
+                        self.scroll_lines = (self.scroll_lines - 3).clamp(0, self.max_scroll_lines);
+                        self.wheel_accum -= DETENT;
+                    }
+                    while self.wheel_accum <= -DETENT {
+                        self.scroll_lines = (self.scroll_lines + 3).clamp(0, self.max_scroll_lines);
+                        self.wheel_accum += DETENT;
+                    }
                 }
             }
         });
 
-        // Exact Windows Terminal cell dimensions (12pt Cascadia Mono: cell_w × row_h),
+        if should_quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+
+        // Exact Windows Terminal cell dimensions (font_pt Cascadia Mono: cell_w × row_h),
         // quantized to physical pixels so k * row_h never accumulates sub-pixel DPI rounding!
+        let font_size = self.font_pt * (96.0 / 72.0);
         let ppp = ctx.pixels_per_point();
-        let raw_row_h = ctx.fonts(|f| f.row_height(&font_mono(TERM_SIZE)));
+        let raw_row_h = ctx.fonts(|f| f.row_height(&font_mono(font_size)));
         let row_h = (raw_row_h * ppp).round() / ppp;
-        let cell_w = ctx.fonts(|f| f.glyph_width(&font_mono(TERM_SIZE), 'M'));
+        let cell_w = ctx.fonts(|f| f.glyph_width(&font_mono(font_size), 'M'));
 
         // Snap outer viewport to exact integer multiples of (cell_w, row_h), padding any remainder with pure #000000 black!
         let screen_rect = ctx.screen_rect();
@@ -479,10 +639,13 @@ impl eframe::App for TermNotesGuiApp {
                 ui.horizontal(|ui| {
                     ui.add_space(cell_w * 2.0);
                     ui.label(
-                        RichText::new(
-                            "↑/↓ scroll · [ / ] note · b sidebar · e edit · r reload · q quit",
-                        )
-                        .font(font_mono(TERM_SIZE))
+                        RichText::new(if self.focus_sidebar {
+                            "↑/↓ select · Enter/←/→ fold · Tab reader · Ctrl+/- zoom · q quit"
+                        } else {
+                            "↑/↓ scroll · Tab vault · [ / ] note · Ctrl+/- zoom · b sidebar · q quit"
+                        })
+                        .font(font_mono(font_size))
+                        .line_height(Some(row_h))
                         .color(C_DIM),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -490,7 +653,8 @@ impl eframe::App for TermNotesGuiApp {
                         let badge = self.status_msg.as_deref().unwrap_or("TermNotes · vault");
                         ui.label(
                             RichText::new(badge)
-                                .font(font_mono(TERM_SIZE))
+                                .font(font_mono(font_size))
+                                .line_height(Some(row_h))
                                 .color(C_AMBER),
                         );
                     });
@@ -499,8 +663,13 @@ impl eframe::App for TermNotesGuiApp {
 
         // Left Vault Sidebar: exact 32 character columns wide!
         if self.show_sidebar {
-            let mut toggle_folder: Option<PathBuf> = None;
-            let mut select_note: Option<usize> = None;
+            let mut toggle_folder: Option<(PathBuf, usize)> = None;
+            let mut select_note: Option<(usize, usize)> = None;
+            let sidebar_border = if self.focus_sidebar {
+                C_HEADING
+            } else {
+                C_BORDER
+            };
 
             egui::SidePanel::left("vault_sidebar")
                 .exact_width(cell_w * 32.0)
@@ -514,16 +683,24 @@ impl eframe::App for TermNotesGuiApp {
                             top: 0,
                             bottom: 0,
                         })
-                        .stroke(Stroke::new(1.0_f32, C_BORDER)),
+                        .stroke(Stroke::new(1.0_f32, sidebar_border)),
                 )
                 .show(ctx, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.spacing_mut().interact_size.y = 0.0;
                     ui.label(
-                        RichText::new("Vault")
-                            .font(font_bold(TERM_SIZE))
-                            .line_height(Some(row_h))
-                            .color(C_HEADING),
+                        RichText::new(if self.focus_sidebar {
+                            "Vault · focus"
+                        } else {
+                            "Vault"
+                        })
+                        .font(font_bold(font_size))
+                        .line_height(Some(row_h))
+                        .color(if self.focus_sidebar {
+                            C_AMBER
+                        } else {
+                            C_HEADING
+                        }),
                     );
 
                     egui::ScrollArea::vertical()
@@ -532,7 +709,9 @@ impl eframe::App for TermNotesGuiApp {
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.spacing_mut().interact_size.y = 0.0;
-                            for row in &self.tree_rows {
+                            for (row_idx, row) in self.tree_rows.iter().enumerate() {
+                                let is_cursor =
+                                    self.focus_sidebar && row_idx == self.sidebar_cursor;
                                 match row {
                                     TreeRow::Folder {
                                         rel_path,
@@ -542,28 +721,37 @@ impl eframe::App for TermNotesGuiApp {
                                     } => {
                                         let indent = *depth as f32 * (cell_w * 2.0);
                                         let icon = if *expanded { "▾ " } else { "▸ " };
+                                        let col = if is_cursor { C_AMBER } else { C_CODE };
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 0.0;
                                             ui.add_space(indent);
                                             let resp = ui.add(
                                                 egui::Label::new(
                                                     RichText::new(format!("{icon}{name}"))
-                                                        .font(font_bold(TERM_SIZE))
+                                                        .font(font_bold(font_size))
                                                         .line_height(Some(row_h))
-                                                        .color(C_CODE),
+                                                        .color(col),
                                                 )
                                                 .sense(Sense::click()),
                                             );
                                             if resp.clicked() {
-                                                toggle_folder = Some(rel_path.clone());
+                                                toggle_folder = Some((rel_path.clone(), row_idx));
                                             }
                                         });
                                     }
                                     TreeRow::Note { note_idx, depth } => {
                                         let indent = *depth as f32 * (cell_w * 2.0);
                                         let is_active = self.active_note_idx == Some(*note_idx);
-                                        let marker = if is_active { "▸ " } else { "  " };
+                                        let marker =
+                                            if is_cursor || is_active { "▸ " } else { "  " };
                                         let title = &self.notes[*note_idx].title;
+                                        let col = if is_cursor {
+                                            C_AMBER
+                                        } else if is_active {
+                                            C_HEADING
+                                        } else {
+                                            C_TEXT
+                                        };
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 0.0;
                                             ui.add_space(indent);
@@ -574,22 +762,18 @@ impl eframe::App for TermNotesGuiApp {
                                             let resp = ui.add(
                                                 egui::Label::new(
                                                     RichText::new(format!("{marker}{label}"))
-                                                        .font(if is_active {
-                                                            font_bold(TERM_SIZE)
+                                                        .font(if is_cursor || is_active {
+                                                            font_bold(font_size)
                                                         } else {
-                                                            font_mono(TERM_SIZE)
+                                                            font_mono(font_size)
                                                         })
                                                         .line_height(Some(row_h))
-                                                        .color(if is_active {
-                                                            C_HEADING
-                                                        } else {
-                                                            C_TEXT
-                                                        }),
+                                                        .color(col),
                                                 )
                                                 .sense(Sense::click()),
                                             );
                                             if resp.clicked() {
-                                                select_note = Some(*note_idx);
+                                                select_note = Some((*note_idx, row_idx));
                                             }
                                         });
                                     }
@@ -598,16 +782,19 @@ impl eframe::App for TermNotesGuiApp {
                         });
                 });
 
-            if let Some(folder) = toggle_folder {
+            if let Some((folder, row_idx)) = toggle_folder {
                 if self.collapsed_folders.contains(&folder) {
                     self.collapsed_folders.remove(&folder);
                 } else {
                     self.collapsed_folders.insert(folder);
                 }
+                self.sidebar_cursor = row_idx;
                 self.reload_notes();
             }
-            if let Some(idx) = select_note {
+            if let Some((idx, row_idx)) = select_note {
                 self.active_note_idx = Some(idx);
+                self.sidebar_cursor = row_idx;
+                self.focus_sidebar = false;
                 self.scroll_lines = 0;
                 self.callout_open.clear();
             }
@@ -646,6 +833,7 @@ impl eframe::App for TermNotesGuiApp {
                                 render_markdown_gui(
                                     ui,
                                     &note.content,
+                                    font_size,
                                     row_h,
                                     grid_origin_y,
                                     &mut self.callout_open,
@@ -666,7 +854,7 @@ impl eframe::App for TermNotesGuiApp {
                             "No .md files found in {}",
                             self.notes_dir.display()
                         ))
-                        .font(font_mono(TERM_SIZE))
+                        .font(font_mono(font_size))
                         .color(C_DIM),
                     );
                 }
@@ -704,6 +892,7 @@ fn snap_to_row_grid(ui: &mut egui::Ui, grid_origin_y: f32, row_h: f32) {
 fn render_markdown_gui(
     ui: &mut egui::Ui,
     md: &str,
+    font_size: f32,
     row_h: f32,
     grid_origin_y: f32,
     callout_open: &mut std::collections::HashMap<usize, bool>,
@@ -741,12 +930,12 @@ fn render_markdown_gui(
                 i += 1;
                 collect_until_dollars(&raw_lines, &mut i, &mut math_body);
             }
-            render_display_math_gui(ui, &math_body, row_h);
+            render_display_math_gui(ui, &math_body, font_size, row_h);
             snap_to_row_grid(ui, grid_origin_y, row_h);
             continue;
         }
 
-        // Fenced code block: flat terminal style (╭─ lang + │ code, exact row_h alignment!)
+        // Fenced code block: flat terminal style (╭─ lang + │ syntax-highlighted code)
         if let Some(fence_rest) = trimmed.strip_prefix("```") {
             let lang = fence_rest.trim();
             i += 1;
@@ -764,19 +953,20 @@ fn render_markdown_gui(
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.label(
                         RichText::new("╭─ ")
-                            .font(font_mono(TERM_SIZE))
+                            .font(font_mono(font_size))
                             .line_height(Some(row_h))
                             .color(C_BORDER),
                     );
                     ui.label(
                         RichText::new(lang)
-                            .font(font_mono(TERM_SIZE))
+                            .font(font_mono(font_size))
                             .line_height(Some(row_h))
                             .color(C_DIM),
                     );
                 });
                 snap_to_row_grid(ui, grid_origin_y, row_h);
             }
+            let code_job = build_syntax_highlighted_code_job(&code_lines, lang, font_size, row_h);
             let resp = egui::Frame::new()
                 .fill(BG_PURE)
                 .inner_margin(Margin {
@@ -786,12 +976,7 @@ fn render_markdown_gui(
                     bottom: 0,
                 })
                 .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(code_lines.join("\n"))
-                            .font(font_mono(TERM_SIZE))
-                            .line_height(Some(row_h))
-                            .color(C_CODE_TEXT),
-                    );
+                    ui.label(code_job);
                 });
             let r = resp.response.rect;
             ui.painter().line_segment(
@@ -823,15 +1008,15 @@ fn render_markdown_gui(
             continue;
         }
 
-        // Headings H1–H5 (exact 12pt = 16px, zero extra sub-row padding!)
-        if let Some((size, color, text)) = parse_heading(trimmed) {
-            render_inline_flow(ui, text, size, row_h, color, true, clicked_wiki);
+        // Headings H1–H5 (uniform terminal size, differentiated by color & bold!)
+        if let Some((color, text)) = parse_heading(trimmed) {
+            render_inline_flow(ui, text, font_size, row_h, color, true, clicked_wiki);
             snap_to_row_grid(ui, grid_origin_y, row_h);
             i += 1;
             continue;
         }
 
-        // Markdown table
+        // Markdown table (respects `|` inside inline `code` and escaped `\|`!)
         if trimmed.starts_with('|') && trimmed.ends_with('|') {
             let mut table_rows: Vec<Vec<String>> = Vec::new();
             while i < raw_lines.len() {
@@ -839,11 +1024,7 @@ fn render_markdown_gui(
                 if !(t.starts_with('|') && t.ends_with('|')) {
                     break;
                 }
-                let cells: Vec<String> = t
-                    .trim_matches('|')
-                    .split('|')
-                    .map(|c| c.trim().to_string())
-                    .collect();
+                let cells = split_table_cells(t);
                 let is_sep = cells.iter().all(|c| {
                     !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':' || ch == ' ')
                 });
@@ -853,7 +1034,14 @@ fn render_markdown_gui(
                 i += 1;
             }
             if !table_rows.is_empty() {
-                render_table_gui(ui, &table_rows, row_h, grid_origin_y, clicked_wiki);
+                render_table_gui(
+                    ui,
+                    &table_rows,
+                    font_size,
+                    row_h,
+                    grid_origin_y,
+                    clicked_wiki,
+                );
                 snap_to_row_grid(ui, grid_origin_y, row_h);
             }
             continue;
@@ -877,6 +1065,7 @@ fn render_markdown_gui(
                 ui,
                 block_id,
                 &quote_lines,
+                font_size,
                 row_h,
                 grid_origin_y,
                 callout_open,
@@ -906,7 +1095,7 @@ fn render_markdown_gui(
                 };
                 ui.label(
                     RichText::new(box_glyph)
-                        .font(font_mono(TERM_SIZE))
+                        .font(font_mono(font_size))
                         .line_height(Some(row_h))
                         .color(box_col),
                 );
@@ -914,7 +1103,7 @@ fn render_markdown_gui(
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.spacing_mut().interact_size.y = 0.0;
                     let col = if checked { C_DIM } else { C_TEXT };
-                    render_inline_flow(ui, rest, TERM_SIZE, row_h, col, false, clicked_wiki);
+                    render_inline_flow(ui, rest, font_size, row_h, col, false, clicked_wiki);
                 });
             });
             snap_to_row_grid(ui, grid_origin_y, row_h);
@@ -931,14 +1120,14 @@ fn render_markdown_gui(
                 ui.add_space(indent);
                 ui.label(
                     RichText::new(num_prefix)
-                        .font(font_bold(TERM_SIZE))
+                        .font(font_bold(font_size))
                         .line_height(Some(row_h))
                         .color(C_BOLD),
                 );
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.spacing_mut().interact_size.y = 0.0;
-                    render_inline_flow(ui, rest, TERM_SIZE, row_h, C_TEXT, false, clicked_wiki);
+                    render_inline_flow(ui, rest, font_size, row_h, C_TEXT, false, clicked_wiki);
                 });
             });
             snap_to_row_grid(ui, grid_origin_y, row_h);
@@ -958,14 +1147,14 @@ fn render_markdown_gui(
                 ui.add_space(indent);
                 ui.label(
                     RichText::new("• ")
-                        .font(font_mono(TERM_SIZE))
+                        .font(font_mono(font_size))
                         .line_height(Some(row_h))
                         .color(C_TEXT),
                 );
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.spacing_mut().interact_size.y = 0.0;
-                    render_inline_flow(ui, rest, TERM_SIZE, row_h, C_TEXT, false, clicked_wiki);
+                    render_inline_flow(ui, rest, font_size, row_h, C_TEXT, false, clicked_wiki);
                 });
             });
             snap_to_row_grid(ui, grid_origin_y, row_h);
@@ -974,7 +1163,7 @@ fn render_markdown_gui(
         }
 
         // Regular paragraph
-        render_inline_flow(ui, trimmed, TERM_SIZE, row_h, C_TEXT, false, clicked_wiki);
+        render_inline_flow(ui, trimmed, font_size, row_h, C_TEXT, false, clicked_wiki);
         snap_to_row_grid(ui, grid_origin_y, row_h);
         i += 1;
     }
@@ -1004,22 +1193,320 @@ fn collect_until_dollars(raw_lines: &[&str], i: &mut usize, math_body: &mut Stri
     }
 }
 
-fn parse_heading(trimmed: &str) -> Option<(f32, Color32, &str)> {
+fn parse_heading(trimmed: &str) -> Option<(Color32, &str)> {
     // Pure terminal feel: single uniform monospace size everywhere, differentiated by color & bold!
     if let Some(h) = trimmed
         .strip_prefix("### ")
         .or_else(|| trimmed.strip_prefix("## "))
         .or_else(|| trimmed.strip_prefix("# "))
     {
-        Some((TERM_SIZE, C_HEADING, h))
+        Some((C_HEADING, h))
     } else if let Some(h) = trimmed
         .strip_prefix("##### ")
         .or_else(|| trimmed.strip_prefix("#### "))
     {
-        Some((TERM_SIZE, C_H4, h))
+        Some((C_H4, h))
     } else {
         None
     }
+}
+
+/// Splits a Markdown table row (`| a | b |`) into trimmed cells without splitting on `|`
+/// inside inline `` `code` `` spans or escaped `\|`.
+fn split_table_cells(row: &str) -> Vec<String> {
+    let inner = row.trim();
+    let inner = inner.strip_prefix('|').unwrap_or(inner);
+    let inner = inner.strip_suffix('|').unwrap_or(inner);
+    let chars: Vec<char> = inner.chars().collect();
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut in_code = false;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '\\' && i + 1 < chars.len() && chars[i + 1] == '|' {
+            cur.push('|');
+            i += 2;
+            continue;
+        }
+        if ch == '`' {
+            in_code = !in_code;
+            cur.push(ch);
+            i += 1;
+            continue;
+        }
+        if ch == '|' && !in_code {
+            cells.push(cur.trim().to_string());
+            cur.clear();
+            i += 1;
+            continue;
+        }
+        cur.push(ch);
+        i += 1;
+    }
+    cells.push(cur.trim().to_string());
+    cells
+}
+
+/// Lightweight terminal-palette syntax highlighter for fenced code blocks.
+fn build_syntax_highlighted_code_job(
+    code_lines: &[&str],
+    lang: &str,
+    font_size: f32,
+    row_h: f32,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let lang_l = lang.to_ascii_lowercase();
+    let hash_comments = matches!(
+        lang_l.as_str(),
+        "py" | "python"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "ps1"
+            | "powershell"
+            | "toml"
+            | "yaml"
+            | "yml"
+            | "r"
+            | "rb"
+            | "ruby"
+            | "makefile"
+            | "dockerfile"
+    );
+    let slash_comments = !hash_comments || matches!(lang_l.as_str(), "c" | "cpp" | "rust" | "rs");
+    let dash_comments = matches!(lang_l.as_str(), "sql" | "lua" | "haskell" | "hs");
+
+    let fmt_default = make_text_format(font_size, row_h, C_CODE_TEXT, false, false);
+    let fmt_comment = make_text_format(font_size, row_h, C_DIM, false, true);
+    let fmt_string = make_text_format(font_size, row_h, C_GREEN, false, false);
+    let fmt_kw = make_text_format(font_size, row_h, C_HEADING, false, false);
+    let fmt_type = make_text_format(font_size, row_h, C_MATH, false, false);
+    let fmt_num = make_text_format(font_size, row_h, C_AMBER, false, false);
+    let fmt_fn = make_text_format(font_size, row_h, C_CODE, false, false);
+
+    let is_keyword = |w: &str| -> bool {
+        matches!(
+            w,
+            "fn" | "let"
+                | "mut"
+                | "pub"
+                | "struct"
+                | "enum"
+                | "impl"
+                | "trait"
+                | "for"
+                | "in"
+                | "while"
+                | "loop"
+                | "if"
+                | "else"
+                | "match"
+                | "return"
+                | "break"
+                | "continue"
+                | "use"
+                | "mod"
+                | "const"
+                | "static"
+                | "type"
+                | "where"
+                | "as"
+                | "ref"
+                | "move"
+                | "async"
+                | "await"
+                | "unsafe"
+                | "extern"
+                | "crate"
+                | "self"
+                | "Self"
+                | "super"
+                | "true"
+                | "false"
+                | "def"
+                | "class"
+                | "import"
+                | "from"
+                | "pass"
+                | "None"
+                | "True"
+                | "False"
+                | "and"
+                | "or"
+                | "not"
+                | "is"
+                | "elif"
+                | "try"
+                | "except"
+                | "finally"
+                | "with"
+                | "yield"
+                | "lambda"
+                | "function"
+                | "var"
+                | "export"
+                | "default"
+                | "new"
+                | "this"
+                | "null"
+                | "undefined"
+                | "interface"
+                | "switch"
+                | "case"
+                | "SELECT"
+                | "FROM"
+                | "WHERE"
+                | "JOIN"
+                | "GROUP"
+                | "ORDER"
+                | "BY"
+                | "INSERT"
+                | "UPDATE"
+                | "DELETE"
+        )
+    };
+
+    let is_builtin_type = |w: &str| -> bool {
+        matches!(
+            w,
+            "i8" | "i16"
+                | "i32"
+                | "i64"
+                | "i128"
+                | "isize"
+                | "u8"
+                | "u16"
+                | "u32"
+                | "u64"
+                | "u128"
+                | "usize"
+                | "f32"
+                | "f64"
+                | "bool"
+                | "char"
+                | "str"
+                | "String"
+                | "Vec"
+                | "Option"
+                | "Result"
+                | "Some"
+                | "None"
+                | "Ok"
+                | "Err"
+                | "Box"
+                | "HashMap"
+                | "HashSet"
+                | "int"
+                | "float"
+                | "dict"
+                | "list"
+                | "tuple"
+                | "set"
+                | "void"
+                | "number"
+                | "boolean"
+                | "string"
+        ) || (w.len() >= 2
+            && w.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+            && w.chars().any(|c| c.is_ascii_lowercase()))
+    };
+
+    for (line_idx, raw_line) in code_lines.iter().enumerate() {
+        if line_idx > 0 {
+            job.append("\n", 0.0, fmt_default.clone());
+        }
+        let chars: Vec<char> = raw_line.chars().collect();
+        let mut i = 0usize;
+        let mut plain = String::new();
+        let flush_plain = |job: &mut egui::text::LayoutJob, plain: &mut String| {
+            if !plain.is_empty() {
+                job.append(plain, 0.0, fmt_default.clone());
+                plain.clear();
+            }
+        };
+
+        while i < chars.len() {
+            // Line comments: //, #, --
+            if (slash_comments && i + 1 < chars.len() && chars[i] == '/' && chars[i + 1] == '/')
+                || (hash_comments && chars[i] == '#')
+                || (dash_comments && i + 1 < chars.len() && chars[i] == '-' && chars[i + 1] == '-')
+            {
+                flush_plain(&mut job, &mut plain);
+                let rest: String = chars[i..].iter().collect();
+                job.append(&rest, 0.0, fmt_comment.clone());
+                break;
+            }
+
+            // String literals ("..." or '...')
+            if chars[i] == '"' || (chars[i] == '\'' && !matches!(lang_l.as_str(), "rust" | "rs")) {
+                let quote = chars[i];
+                flush_plain(&mut job, &mut plain);
+                let start = i;
+                i += 1;
+                while i < chars.len() {
+                    if chars[i] == '\\' && i + 1 < chars.len() {
+                        i += 2;
+                        continue;
+                    }
+                    if chars[i] == quote {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                let lit: String = chars[start..i].iter().collect();
+                job.append(&lit, 0.0, fmt_string.clone());
+                continue;
+            }
+
+            // Numbers
+            if chars[i].is_ascii_digit()
+                && (i == 0 || !(chars[i - 1].is_ascii_alphanumeric() || chars[i - 1] == '_'))
+            {
+                flush_plain(&mut job, &mut plain);
+                let start = i;
+                while i < chars.len()
+                    && (chars[i].is_ascii_alphanumeric() || chars[i] == '.' || chars[i] == '_')
+                {
+                    i += 1;
+                }
+                let num: String = chars[start..i].iter().collect();
+                job.append(&num, 0.0, fmt_num.clone());
+                continue;
+            }
+
+            // Identifiers / keywords / types / function calls
+            if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
+                let start = i;
+                while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                    i += 1;
+                }
+                let word: String = chars[start..i].iter().collect();
+                let next_is_paren = i < chars.len() && chars[i] == '(';
+                let next_is_bang = i < chars.len() && chars[i] == '!';
+                if is_keyword(&word) {
+                    flush_plain(&mut job, &mut plain);
+                    job.append(&word, 0.0, fmt_kw.clone());
+                } else if is_builtin_type(&word) {
+                    flush_plain(&mut job, &mut plain);
+                    job.append(&word, 0.0, fmt_type.clone());
+                } else if next_is_paren || next_is_bang {
+                    flush_plain(&mut job, &mut plain);
+                    job.append(&word, 0.0, fmt_fn.clone());
+                } else {
+                    plain.push_str(&word);
+                }
+                continue;
+            }
+
+            plain.push(chars[i]);
+            i += 1;
+        }
+        flush_plain(&mut job, &mut plain);
+    }
+
+    job
 }
 
 fn parse_callout_header(tok: &str) -> Option<(&'static str, Color32, Option<bool>)> {
@@ -1037,8 +1524,8 @@ fn parse_callout_header(tok: &str) -> Option<(&'static str, Color32, Option<bool
         "[!success]" | "[!check]" | "[!done]" => ("SUCCESS", C_GREEN),
         "[!question]" | "[!faq]" => ("QUESTION", C_AMBER),
         "[!important]" | "[!abstract]" | "[!summary]" => ("IMPORTANT", C_HEADING),
-        "[!warning]" | "[!caution]" => ("WARNING", C_AMBER),
-        "[!danger]" | "[!error]" | "[!bug]" => ("CAUTION", C_ROSE),
+        "[!warning]" => ("WARNING", C_AMBER),
+        "[!caution]" | "[!danger]" | "[!error]" | "[!bug]" => ("CAUTION", C_ROSE),
         "[!example]" => ("EXAMPLE", C_H4),
         _ => return None,
     };
@@ -1049,6 +1536,7 @@ fn render_blockquote_or_callout(
     ui: &mut egui::Ui,
     block_id: usize,
     lines: &[String],
+    font_size: f32,
     row_h: f32,
     grid_origin_y: f32,
     callout_open: &mut std::collections::HashMap<usize, bool>,
@@ -1097,7 +1585,7 @@ fn render_blockquote_or_callout(
                         .add(
                             egui::Label::new(
                                 RichText::new(header_txt)
-                                    .font(font_bold(TERM_SIZE))
+                                    .font(font_bold(font_size))
                                     .line_height(Some(row_h))
                                     .color(bar_color),
                             )
@@ -1116,7 +1604,7 @@ fn render_blockquote_or_callout(
                     };
                     ui.label(
                         RichText::new(header_txt)
-                            .font(font_bold(TERM_SIZE))
+                            .font(font_bold(font_size))
                             .line_height(Some(row_h))
                             .color(bar_color),
                     );
@@ -1128,7 +1616,7 @@ fn render_blockquote_or_callout(
                     if ql.is_empty() {
                         ui.add_space(row_h);
                     } else {
-                        render_inline_flow(ui, ql, TERM_SIZE, row_h, C_TEXT, false, clicked_wiki);
+                        render_inline_flow(ui, ql, font_size, row_h, C_TEXT, false, clicked_wiki);
                     }
                     snap_to_row_grid(ui, grid_origin_y, row_h);
                 }
@@ -1148,6 +1636,7 @@ fn render_blockquote_or_callout(
 fn render_table_gui(
     ui: &mut egui::Ui,
     rows: &[Vec<String>],
+    font_size: f32,
     row_h: f32,
     grid_origin_y: f32,
     clicked_wiki: &mut Option<String>,
@@ -1187,7 +1676,7 @@ fn render_table_gui(
                         render_inline_flow(
                             ui,
                             cell,
-                            TERM_SIZE,
+                            font_size,
                             row_h,
                             if is_header { C_HEADING } else { C_TEXT },
                             is_header,
@@ -1234,7 +1723,7 @@ fn render_table_gui(
 }
 
 /// Renders a `$$...$$` display math block snapped cleanly to exact integer `row_h` rows!
-fn render_display_math_gui(ui: &mut egui::Ui, raw: &str, row_h: f32) {
+fn render_display_math_gui(ui: &mut egui::Ui, raw: &str, font_size: f32, row_h: f32) {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return;
@@ -1254,14 +1743,14 @@ fn render_display_math_gui(ui: &mut egui::Ui, raw: &str, row_h: f32) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().interact_size.y = 0.0;
                     if !lhs.trim().is_empty() {
-                        ui.label(build_math_job(lhs.trim(), TERM_SIZE, row_h, C_MATH, false));
+                        ui.label(build_math_job(lhs.trim(), font_size, row_h, C_MATH, false));
                         ui.add_space(6.0);
                     }
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.spacing_mut().interact_size.y = 0.0;
-                        let num_job = build_math_job(num.trim(), TERM_SIZE, row_h, C_MATH, false);
-                        let den_job = build_math_job(den.trim(), TERM_SIZE, row_h, C_MATH, false);
+                        let num_job = build_math_job(num.trim(), font_size, row_h, C_MATH, false);
+                        let den_job = build_math_job(den.trim(), font_size, row_h, C_MATH, false);
                         let num_w = ui.fonts(|f| f.layout_job(num_job.clone()).size().x);
                         let den_w = ui.fonts(|f| f.layout_job(den_job.clone()).size().x);
                         let bar_w = num_w.max(den_w) + 12.0;
@@ -1289,11 +1778,11 @@ fn render_display_math_gui(ui: &mut egui::Ui, raw: &str, row_h: f32) {
                     });
                     if !rhs.trim().is_empty() {
                         ui.add_space(6.0);
-                        ui.label(build_math_job(rhs.trim(), TERM_SIZE, row_h, C_MATH, false));
+                        ui.label(build_math_job(rhs.trim(), font_size, row_h, C_MATH, false));
                     }
                 });
             } else {
-                ui.label(build_math_job(trimmed, TERM_SIZE, row_h, C_MATH, false));
+                ui.label(build_math_job(trimmed, font_size, row_h, C_MATH, false));
             }
         });
 
@@ -2011,4 +2500,29 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| Ok(Box::new(TermNotesGuiApp::new(cc, notes_dir, capture_path)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_table_cells_ignores_pipes_inside_inline_code_and_escapes() {
+        let row = "| **Wikilinks** | `[[01-liebestraum-repertoire-roadmap]]` | Not parsed (`[[Note|Alias]]`) and a \\| b. |";
+        let cells = split_table_cells(row);
+        assert_eq!(cells.len(), 3);
+        assert_eq!(cells[0], "**Wikilinks**");
+        assert_eq!(cells[1], "`[[01-liebestraum-repertoire-roadmap]]`");
+        assert_eq!(cells[2], "Not parsed (`[[Note|Alias]]`) and a | b.");
+    }
+
+    #[test]
+    fn caution_callout_uses_rose_and_warning_uses_amber() {
+        let (lbl_c, col_c, _) = parse_callout_header("[!CAUTION]").unwrap();
+        assert_eq!(lbl_c, "CAUTION");
+        assert_eq!(col_c, C_ROSE);
+        let (lbl_w, col_w, _) = parse_callout_header("[!WARNING]").unwrap();
+        assert_eq!(lbl_w, "WARNING");
+        assert_eq!(col_w, C_AMBER);
+    }
 }

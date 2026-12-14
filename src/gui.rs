@@ -158,6 +158,8 @@ struct TermNotesGuiApp {
     /// Current terminal font size in points (default 12 pt = 16.0 logical px; Ctrl+ / Ctrl- / Ctrl+0).
     font_pt: f32,
     show_sidebar: bool,
+    /// When true, centers the reader in a comfortable 84-column portrait reading column (`w` hotkey).
+    reading_mode: bool,
     /// When true, ↑/↓/j/k/Enter/←/→ navigate the Vault sidebar tree instead of scrolling the reader.
     focus_sidebar: bool,
     sidebar_cursor: usize,
@@ -188,6 +190,7 @@ impl TermNotesGuiApp {
             wheel_accum: 0.0,
             font_pt: DEFAULT_FONT_PT,
             show_sidebar: true,
+            reading_mode: false,
             focus_sidebar: false,
             sidebar_cursor: 0,
             status_msg: None,
@@ -473,6 +476,14 @@ impl eframe::App for TermNotesGuiApp {
                     self.focus_sidebar = false;
                 }
             }
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::W) {
+                self.reading_mode = !self.reading_mode;
+                self.status_msg = Some(if self.reading_mode {
+                    "Layout: reading (84 cols)".into()
+                } else {
+                    "Layout: full width".into()
+                });
+            }
             if i.key_pressed(egui::Key::OpenBracket) {
                 self.prev_note();
             }
@@ -663,9 +674,9 @@ impl eframe::App for TermNotesGuiApp {
                     ui.add_space(cell_w * 2.0);
                     ui.label(
                         RichText::new(if self.focus_sidebar {
-                            "↑/↓ select · Enter/←/→ fold · Tab reader · Ctrl+/- zoom · q quit"
+                            "↑/↓ select · Enter/←/→ fold · Tab reader · w width · Ctrl+/- zoom · q quit"
                         } else {
-                            "↑/↓ scroll · Tab vault · [ / ] note · Ctrl+/- zoom · b sidebar · q quit"
+                            "↑/↓ scroll · Tab vault · w width · b sidebar · Ctrl+/- zoom · q quit"
                         })
                         .font(font_mono(font_size))
                         .line_height(Some(row_h))
@@ -835,38 +846,52 @@ impl eframe::App for TermNotesGuiApp {
                 if let Some(note) = self.current_note().cloned() {
                     let mut clicked_wiki: Option<String> = None;
                     let avail = ui.available_size();
-                    let full_cols_w = (avail.x / cell_w).floor().max(20.0) * cell_w;
+                    const READING_MAX_COLS: f32 = 84.0;
+                    let avail_cols = (avail.x / cell_w).floor().max(20.0);
+                    let content_cols = if self.reading_mode {
+                        avail_cols.min(READING_MAX_COLS)
+                    } else {
+                        avail_cols
+                    };
+                    let full_cols_w = content_cols * cell_w;
+                    let left_pad = ((avail_cols - content_cols) * 0.5).floor().max(0.0) * cell_w;
                     let full_rows_h = (avail.y / row_h).floor().max(1.0) * row_h;
-                    ui.allocate_ui(Vec2::new(full_cols_w, full_rows_h), |ui| {
-                        let out = egui::ScrollArea::vertical()
-                            .id_salt(&note.path)
-                            .max_height(full_rows_h)
-                            .enable_scrolling(false)
-                            .scroll_bar_visibility(
-                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
-                            )
-                            .vertical_scroll_offset(self.scroll_lines as f32 * row_h)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                ui.spacing_mut().interact_size.y = 0.0;
-                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                                ui.set_max_width(full_cols_w);
-                                let grid_origin_y = ui.cursor().top();
-                                render_markdown_gui(
-                                    ui,
-                                    &note.content,
-                                    font_size,
-                                    row_h,
-                                    grid_origin_y,
-                                    &mut self.callout_open,
-                                    &mut clicked_wiki,
-                                );
-                                ui.add_space(row_h * 2.0);
-                            });
-                        let overflow_px = (out.content_size.y - full_rows_h).max(0.0);
-                        self.max_scroll_lines = (overflow_px / row_h).ceil() as i32;
-                        self.scroll_lines = self.scroll_lines.clamp(0, self.max_scroll_lines);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+                        if left_pad > 0.0 {
+                            ui.add_space(left_pad);
+                        }
+                        ui.allocate_ui(Vec2::new(full_cols_w, full_rows_h), |ui| {
+                            let out = egui::ScrollArea::vertical()
+                                .id_salt(&note.path)
+                                .max_height(full_rows_h)
+                                .enable_scrolling(false)
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                )
+                                .vertical_scroll_offset(self.scroll_lines as f32 * row_h)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    ui.spacing_mut().interact_size.y = 0.0;
+                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                                    ui.set_max_width(full_cols_w);
+                                    let grid_origin_y = ui.cursor().top();
+                                    render_markdown_gui(
+                                        ui,
+                                        &note.content,
+                                        font_size,
+                                        row_h,
+                                        grid_origin_y,
+                                        &mut self.callout_open,
+                                        &mut clicked_wiki,
+                                    );
+                                    ui.add_space(row_h * 2.0);
+                                });
+                            let overflow_px = (out.content_size.y - full_rows_h).max(0.0);
+                            self.max_scroll_lines = (overflow_px / row_h).ceil() as i32;
+                            self.scroll_lines = self.scroll_lines.clamp(0, self.max_scroll_lines);
+                        });
                     });
                     if let Some(w) = clicked_wiki {
                         self.pending_wikilink = Some(w);
